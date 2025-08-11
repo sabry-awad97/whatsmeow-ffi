@@ -1,12 +1,14 @@
+use std::mem::ManuallyDrop;
+use std::ops::Deref;
 use std::{
     ffi::{CStr, CString},
     os::raw::{c_char, c_int, c_void},
-    ptr,
     sync::Arc,
 };
 
 use libloading::{Library, Symbol};
 use tokio::sync::mpsc;
+use tracing;
 
 use crate::core::{
     entities::{
@@ -18,34 +20,32 @@ use crate::core::{
 
 use super::types::*;
 
-/// FFI bindings for the WhatsApp shared library
+/// FFI bindings for the WhatsApp shared library with safe memory management
 pub struct FfiBindings {
-    _library: Library,
-    create_client: Symbol<'static, CreateClientFn>,
-    connect: Symbol<'static, ConnectFn>,
-    disconnect: Symbol<'static, DisconnectFn>,
-    send_message: Symbol<'static, SendMessageFn>,
-    is_connected: Symbol<'static, IsConnectedFn>,
-    destroy_client: Symbol<'static, DestroyClientFn>,
-    get_error_message: Symbol<'static, GetErrorMessageFn>,
-    free_string: Symbol<'static, FreeStringFn>,
-    set_log_level: Symbol<'static, SetLogLevelFn>,
-    get_log_level: Symbol<'static, GetLogLevelFn>,
-    set_client_log_level: Symbol<'static, SetClientLogLevelFn>,
-    get_client_log_level: Symbol<'static, GetClientLogLevelFn>,
+    // Use ManuallyDrop to control when the library is dropped
+    _library: ManuallyDrop<Library>,
+    // Function pointers stored safely without transmute
+    create_client: CreateClientFn,
+    connect: ConnectFn,
+    disconnect: DisconnectFn,
+    send_message: SendMessageFn,
+    is_connected: IsConnectedFn,
+    destroy_client: DestroyClientFn,
+    get_error_message: GetErrorMessageFn,
+    free_string: FreeStringFn,
+    set_log_level: SetLogLevelFn,
+    get_log_level: GetLogLevelFn,
+    set_client_log_level: SetClientLogLevelFn,
+    get_client_log_level: GetClientLogLevelFn,
 }
 
 impl FfiBindings {
-    /// Load the FFI library from the specified path
-    #[allow(clippy::missing_transmute_annotations)]
+    /// Load the FFI library from the specified path with safe memory management
     pub fn load(library_path: &str) -> Result<Self> {
         unsafe {
             let library = Library::new(library_path)?;
 
-            // Leak the library to make symbols have 'static lifetime
-            let library = Box::leak(Box::new(library));
-
-            // Load all function symbols
+            // Load all function symbols and convert to function pointers safely
             let create_client: Symbol<'_, _> =
                 library.get::<CreateClientFn>(b"whatsapp_create_client")?;
             let connect = library.get::<ConnectFn>(b"whatsapp_connect")?;
@@ -65,20 +65,37 @@ impl FfiBindings {
             let get_client_log_level =
                 library.get::<GetClientLogLevelFn>(b"whatsapp_get_client_log_level")?;
 
+            // Convert symbols to function pointers safely
+            // This is safe because we keep the library alive with ManuallyDrop
+            let create_client_fn = *create_client.deref();
+            let connect_fn = *connect.deref();
+            let disconnect_fn = *disconnect.deref();
+            let send_message_fn = *send_message.deref();
+            let is_connected_fn = *is_connected.deref();
+            let destroy_client_fn = *destroy_client.deref();
+            let get_error_message_fn = *get_error_message.deref();
+            let free_string_fn = *free_string.deref();
+            let set_log_level_fn = *set_log_level.deref();
+            let get_log_level_fn = *get_log_level.deref();
+            let set_client_log_level_fn = *set_client_log_level.deref();
+            let get_client_log_level_fn = *get_client_log_level.deref();
+
             Ok(Self {
-                _library: ptr::read(library),
-                create_client: std::mem::transmute(create_client.into_raw()),
-                connect: std::mem::transmute(connect.into_raw()),
-                disconnect: std::mem::transmute(disconnect.into_raw()),
-                send_message: std::mem::transmute(send_message.into_raw()),
-                is_connected: std::mem::transmute(is_connected.into_raw()),
-                destroy_client: std::mem::transmute(destroy_client.into_raw()),
-                get_error_message: std::mem::transmute(get_error_message.into_raw()),
-                free_string: std::mem::transmute(free_string.into_raw()),
-                set_log_level: std::mem::transmute(set_log_level.into_raw()),
-                get_log_level: std::mem::transmute(get_log_level.into_raw()),
-                set_client_log_level: std::mem::transmute(set_client_log_level.into_raw()),
-                get_client_log_level: std::mem::transmute(get_client_log_level.into_raw()),
+                // Use ManuallyDrop to prevent automatic cleanup
+                _library: ManuallyDrop::new(library),
+                // Store function pointers directly without transmute
+                create_client: create_client_fn,
+                connect: connect_fn,
+                disconnect: disconnect_fn,
+                send_message: send_message_fn,
+                is_connected: is_connected_fn,
+                destroy_client: destroy_client_fn,
+                get_error_message: get_error_message_fn,
+                free_string: free_string_fn,
+                set_log_level: set_log_level_fn,
+                get_log_level: get_log_level_fn,
+                set_client_log_level: set_client_log_level_fn,
+                get_client_log_level: get_client_log_level_fn,
             })
         }
     }
@@ -188,32 +205,70 @@ impl FfiPort for FfiBindings {
     }
 }
 
-/// Event callback function called from C
+/// Event callback function called from C with panic safety and bounds checking
 unsafe extern "C" fn event_callback(
     event_type: c_int,
     data: *const c_char,
     user_data: *mut c_void,
 ) {
-    if user_data.is_null() || data.is_null() {
-        return;
+    // Add panic boundary to prevent panics from propagating to C
+    let result = std::panic::catch_unwind(|| {
+        // Validate inputs first
+        if user_data.is_null() || data.is_null() {
+            tracing::warn!("event_callback: Null pointer received");
+            return;
+        }
+
+        // Bounds check event_type - only accept valid event types (1-4)
+        if !(1..=4).contains(&event_type) {
+            tracing::warn!("event_callback: Invalid event_type: {}", event_type);
+            return;
+        }
+
+        // Safe processing with proper error handling
+        process_event_safely(event_type, data, user_data);
+    });
+
+    if result.is_err() {
+        // Log panic but don't propagate to C - this is critical for FFI safety
+        tracing::error!("Panic caught in event_callback - this should never happen");
+        // In production, you might want to report this to a monitoring system
     }
+}
 
-    // Reconstruct the sender from user data
-    let sender = unsafe { &*(user_data as *const Arc<mpsc::UnboundedSender<WhatsAppEvent>>) };
-
-    // Convert C string to Rust string
-    let data_str = match unsafe { CStr::from_ptr(data).to_str() } {
-        Ok(s) => s,
-        Err(_) => return,
+/// Internal function to safely process events with proper error handling
+fn process_event_safely(event_type: c_int, data: *const c_char, user_data: *mut c_void) {
+    // Reconstruct the sender from user data with additional safety checks
+    let sender = unsafe {
+        // Additional validation: ensure the pointer is properly aligned
+        if (user_data as usize) % std::mem::align_of::<Arc<mpsc::UnboundedSender<WhatsAppEvent>>>()
+            != 0
+        {
+            tracing::error!("event_callback: Misaligned user_data pointer");
+            return;
+        }
+        &*(user_data as *const Arc<mpsc::UnboundedSender<WhatsAppEvent>>)
     };
 
-    // Parse event based on type
+    // Convert C string to Rust string with better error handling
+    let data_str = match unsafe { CStr::from_ptr(data).to_str() } {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("event_callback: Failed to convert C string to UTF-8: {}", e);
+            return;
+        }
+    };
+
+    // Parse event based on type with improved error reporting
     let event = match event_type {
         1 => {
             // QR_CODE
             match serde_json::from_str::<QRCodeEvent>(data_str) {
                 Ok(qr_event) => WhatsAppEvent::QRCode(qr_event.code),
-                Err(_) => return,
+                Err(e) => {
+                    tracing::warn!("event_callback: Failed to parse QR code event: {}", e);
+                    return;
+                }
             }
         }
         2 => {
@@ -228,7 +283,10 @@ unsafe extern "C" fn event_callback(
                     };
                     WhatsAppEvent::MessageReceived(Box::new(message))
                 }
-                Err(_) => return,
+                Err(e) => {
+                    tracing::warn!("event_callback: Failed to parse message event: {}", e);
+                    return;
+                }
             }
         }
         3 => {
@@ -238,7 +296,13 @@ unsafe extern "C" fn event_callback(
                     status: status_event.status.into(),
                     reason: status_event.reason,
                 },
-                Err(_) => return,
+                Err(e) => {
+                    tracing::warn!(
+                        "event_callback: Failed to parse connection status event: {}",
+                        e
+                    );
+                    return;
+                }
             }
         }
         4 => {
@@ -248,14 +312,30 @@ unsafe extern "C" fn event_callback(
                     code: error_event.code,
                     message: error_event.message,
                 },
-                Err(_) => return,
+                Err(e) => {
+                    tracing::warn!("event_callback: Failed to parse error event: {}", e);
+                    return;
+                }
             }
         }
-        _ => return,
+        _ => {
+            // This should never happen due to bounds checking above, but keep for safety
+            tracing::error!(
+                "event_callback: Unexpected event_type after bounds check: {}",
+                event_type
+            );
+            return;
+        }
     };
 
-    // Send event through channel (ignore send errors)
-    let _ = sender.send(event);
+    // Send event through channel with better error handling
+    if let Err(e) = sender.send(event) {
+        tracing::warn!(
+            "event_callback: Failed to send event through channel: {}",
+            e
+        );
+        // Channel is likely closed, but this is not a critical error for the callback
+    }
 }
 
 impl FfiBindings {
@@ -305,5 +385,17 @@ impl FfiBindings {
         LogLevel::from_i32(result).ok_or_else(|| {
             WhatsAppError::Internal(format!("Invalid log level returned: {}", result))
         })
+    }
+}
+
+/// Implement Drop for safe cleanup of the library
+impl Drop for FfiBindings {
+    fn drop(&mut self) {
+        // Manually drop the library to ensure proper cleanup
+        // This is safe because we control the lifetime
+        unsafe {
+            ManuallyDrop::drop(&mut self._library);
+        }
+        tracing::debug!("FfiBindings: Library safely dropped");
     }
 }
