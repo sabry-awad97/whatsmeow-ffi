@@ -1,6 +1,6 @@
 use tracing::Level;
-use whatsapp_ffi_client::WhatsAppClientBuilder;
 use whatsapp_ffi_client::core::entities::LogLevel;
+use whatsapp_ffi_client::WhatsAppClientBuilder;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,7 +1,7 @@
 use chrono::Utc;
 use colored::*;
-use qrcode::QrCode;
 use qrcode::render::unicode;
+use qrcode::QrCode;
 use tracing::Level;
 
 use whatsapp_ffi_client::{ConnectionStatus, WhatsAppClient, WhatsAppEvent};
