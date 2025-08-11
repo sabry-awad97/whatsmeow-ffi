@@ -8,7 +8,7 @@ use std::{
 
 use libloading::{Library, Symbol};
 use tokio::sync::mpsc;
-use tracing;
+use tracing::{debug, error, info, instrument, warn};
 
 use crate::core::{
     entities::{
@@ -149,14 +149,26 @@ pub struct FfiBindings {
 
 impl FfiBindings {
     /// Load the FFI library from the specified path with safe memory management
+    #[instrument(level = "debug")]
     pub fn load(library_path: &str) -> Result<Self> {
+        info!("Loading FFI library from: {}", library_path);
+
         unsafe {
-            let library = Library::new(library_path)?;
+            let library = Library::new(library_path).map_err(|e| {
+                error!("Failed to load library '{}': {}", library_path, e);
+                e
+            })?;
+
+            debug!("Successfully loaded library: {}", library_path);
 
             // Load all function symbols and convert to function pointers safely
+            debug!("Loading FFI function symbols...");
             let create_client: Symbol<'_, _> = library
                 .get::<CreateClientFn>(b"whatsapp_create_client")
-                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_create_client"))?;
+                .map_err(|e| {
+                    error!("Failed to load symbol 'whatsapp_create_client': {}", e);
+                    WhatsAppError::symbol_not_found("whatsapp_create_client")
+                })?;
             let connect = library
                 .get::<ConnectFn>(b"whatsapp_connect")
                 .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_connect"))?;
@@ -208,6 +220,9 @@ impl FfiBindings {
             let set_client_log_level_fn = *set_client_log_level.deref();
             let get_client_log_level_fn = *get_client_log_level.deref();
 
+            info!("Successfully loaded all FFI symbols from: {}", library_path);
+            debug!("FFI bindings initialized successfully");
+
             Ok(Self {
                 // Use ManuallyDrop to prevent automatic cleanup
                 _library: ManuallyDrop::new(library),
@@ -229,32 +244,49 @@ impl FfiBindings {
     }
 
     /// Create a new client with optimized event callback processing
+    #[instrument(level = "debug", skip(self, event_sender))]
     pub fn create_client_with_callback(
         &self,
         db_path: &str,
         event_sender: Arc<mpsc::UnboundedSender<WhatsAppEvent>>,
     ) -> Result<(usize, mpsc::UnboundedReceiver<RawEvent>)> {
-        let db_path_cstr = CString::new(db_path)
-            .map_err(|_| WhatsAppError::Internal("Invalid db_path string".to_string()))?;
+        info!("Creating WhatsApp client with optimized event processing");
+        debug!("Database path: {}", db_path);
+
+        let db_path_cstr = CString::new(db_path).map_err(|e| {
+            error!("Invalid db_path string '{}': contains null bytes", db_path);
+            WhatsAppError::Internal(format!("Invalid db_path string: {}", e))
+        })?;
 
         // Create event processor for optimized event handling
+        debug!("Creating event processor for optimized callback handling");
         let (event_processor, raw_receiver) = EventProcessor::new(event_sender);
 
         // Box the event processor to pass as user data
         let user_data = Box::into_raw(Box::new(event_processor)) as *mut c_void;
+        debug!(
+            "Event processor boxed for FFI callback, user_data: {:p}",
+            user_data
+        );
 
         unsafe {
             let handle =
                 (self.create_client)(db_path_cstr.as_ptr(), optimized_event_callback, user_data);
 
             if handle == 0 {
+                error!("FFI create_client returned null handle");
                 // Clean up user data on failure
                 let _ = Box::from_raw(user_data as *mut EventProcessor);
                 return Err(WhatsAppError::Internal(
-                    "Failed to create client".to_string(),
+                    "Failed to create client - FFI returned null handle".to_string(),
                 ));
             }
 
+            info!(
+                "Successfully created WhatsApp client with handle: {}",
+                handle
+            );
+            debug!("Optimized event processing enabled for handle: {}", handle);
             Ok((handle, raw_receiver))
         }
     }
@@ -304,63 +336,110 @@ impl FfiBindings {
 
 impl FfiPort for FfiBindings {
     fn create_client(&self, _db_path: &str) -> Result<usize> {
+        warn!("Deprecated create_client method called - use create_client_with_callback instead");
         // This method is not used directly; use create_client_with_callback instead
         Err(WhatsAppError::Internal(
             "Use create_client_with_callback instead".to_string(),
         ))
     }
 
+    #[instrument(level = "debug", skip(self))]
     fn connect(&self, handle: usize) -> Result<()> {
+        debug!("Attempting to connect client with handle: {}", handle);
+
         unsafe {
             let result = (self.connect)(handle);
             if result != 0 {
-                let _error_msg = self.get_error_message(result);
+                let error_msg = self.get_error_message(result);
+                error!(
+                    "Connection failed for handle {}: {} (code: {})",
+                    handle, error_msg, result
+                );
                 return Err(WhatsAppError::from(result));
             }
+            info!("Successfully connected client with handle: {}", handle);
             Ok(())
         }
     }
 
+    #[instrument(level = "debug", skip(self))]
     fn disconnect(&self, handle: usize) -> Result<()> {
+        debug!("Attempting to disconnect client with handle: {}", handle);
+
         unsafe {
             let result = (self.disconnect)(handle);
             if result != 0 {
+                let error_msg = self.get_error_message(result);
+                error!(
+                    "Disconnection failed for handle {}: {} (code: {})",
+                    handle, error_msg, result
+                );
                 return Err(WhatsAppError::from(result));
             }
+            info!("Successfully disconnected client with handle: {}", handle);
             Ok(())
         }
     }
 
+    #[instrument(level = "debug", skip(self, text), fields(jid = %jid, text_len = text.len()))]
     fn send_message(&self, handle: usize, jid: &str, text: &str) -> Result<()> {
-        let jid_cstr = CString::new(jid)
-            .map_err(|_| WhatsAppError::invalid_jid(jid, "Contains null bytes"))?;
-        let text_cstr = CString::new(text).map_err(|_| {
-            WhatsAppError::Internal("Invalid text string - contains null bytes".to_string())
+        debug!(
+            "Attempting to send message to {} from handle {}",
+            jid, handle
+        );
+
+        let jid_cstr = CString::new(jid).map_err(|e| {
+            error!("Invalid JID '{}': contains null bytes", jid);
+            WhatsAppError::invalid_jid(jid, format!("Contains null bytes: {}", e))
+        })?;
+        let text_cstr = CString::new(text).map_err(|e| {
+            error!("Invalid message text: contains null bytes");
+            WhatsAppError::Internal(format!("Invalid text string - contains null bytes: {}", e))
         })?;
 
         unsafe {
             let result = (self.send_message)(handle, jid_cstr.as_ptr(), text_cstr.as_ptr());
             if result != 0 {
                 let error_msg = self.get_error_message(result);
+                error!(
+                    "Failed to send message to {} from handle {}: {} (code: {})",
+                    jid, handle, error_msg, result
+                );
                 return Err(WhatsAppError::send_failed(jid, error_msg));
             }
+            info!(
+                "Successfully sent message to {} from handle {}",
+                jid, handle
+            );
             Ok(())
         }
     }
 
+    #[instrument(level = "debug", skip(self))]
     fn is_connected(&self, handle: usize) -> Result<bool> {
-        unsafe {
+        let connected = unsafe {
             let result = (self.is_connected)(handle);
-            Ok(result != 0)
-        }
+            result != 0
+        };
+        debug!("Connection status for handle {}: {}", handle, connected);
+        Ok(connected)
     }
 
+    #[instrument(level = "debug", skip(self))]
     fn destroy_client(&self, handle: usize) -> Result<()> {
+        debug!("Attempting to destroy client with handle: {}", handle);
+
         unsafe {
             let result = (self.destroy_client)(handle);
             if result != 0 {
+                let error_msg = self.get_error_message(result);
+                error!(
+                    "Failed to destroy client with handle {}: {} (code: {})",
+                    handle, error_msg, result
+                );
                 return Err(WhatsAppError::from(result));
             }
+            info!("Successfully destroyed client with handle: {}", handle);
             Ok(())
         }
     }
@@ -400,6 +479,7 @@ fn queue_raw_event_fast(event_type: c_int, data: *const c_char, user_data: *mut 
     let event_processor = unsafe {
         // Quick alignment check
         if (user_data as usize) % std::mem::align_of::<EventProcessor>() != 0 {
+            tracing::error!("Misaligned user_data pointer in optimized callback");
             return;
         }
         &*(user_data as *const EventProcessor)
@@ -420,7 +500,14 @@ fn queue_raw_event_fast(event_type: c_int, data: *const c_char, user_data: *mut 
 
     // Send to background processing queue - non-blocking
     if event_processor.raw_sender().send(raw_event).is_err() {
-        // Channel closed - this is expected during shutdown, so don't log
+        // Channel closed - this is expected during shutdown, so don't log at error level
+        tracing::debug!("Raw event channel closed - likely during shutdown");
+    } else {
+        // Only log at trace level to avoid spam
+        tracing::trace!(
+            "Queued raw event type {} for background processing",
+            event_type
+        );
     }
 }
 
@@ -644,11 +731,19 @@ pub fn spawn_event_processor(
 
 impl FfiBindings {
     /// Set global log level
+    #[instrument(level = "debug", skip(self))]
     pub fn set_global_log_level(&self, level: LogLevel) -> Result<()> {
+        debug!("Setting global log level to: {:?}", level);
+
         let result = unsafe { (self.set_log_level)(level as c_int) };
         if result == 0 {
+            info!("Successfully set global log level to: {:?}", level);
             Ok(())
         } else {
+            error!(
+                "Failed to set global log level to {:?}: FFI returned code {}",
+                level, result
+            );
             Err(WhatsAppError::ffi_call_failed(
                 result,
                 format!("Failed to set global log level to {:?}", level),
@@ -657,17 +752,41 @@ impl FfiBindings {
     }
 
     /// Get global log level
+    #[instrument(level = "debug", skip(self))]
     pub fn get_global_log_level(&self) -> Result<LogLevel> {
         let result = unsafe { (self.get_log_level)() };
-        LogLevel::from_i32(result).ok_or_else(|| WhatsAppError::InvalidLogLevel { level: result })
+        match LogLevel::from_i32(result) {
+            Some(level) => {
+                debug!("Current global log level: {:?}", level);
+                Ok(level)
+            }
+            None => {
+                error!("Invalid log level returned from FFI: {}", result);
+                Err(WhatsAppError::InvalidLogLevel { level: result })
+            }
+        }
     }
 
     /// Set client-specific log level
+    #[instrument(level = "debug", skip(self))]
     pub fn set_client_log_level(&self, handle: usize, level: LogLevel) -> Result<()> {
+        debug!(
+            "Setting log level to {:?} for client handle: {}",
+            level, handle
+        );
+
         let result = unsafe { (self.set_client_log_level)(handle, level as c_int) };
         if result == 0 {
+            info!(
+                "Successfully set log level to {:?} for client handle: {}",
+                level, handle
+            );
             Ok(())
         } else {
+            error!(
+                "Failed to set log level to {:?} for client handle {}: FFI returned code {}",
+                level, handle, result
+            );
             Err(WhatsAppError::ffi_call_failed(
                 result,
                 format!(
@@ -679,26 +798,49 @@ impl FfiBindings {
     }
 
     /// Get client-specific log level
+    #[instrument(level = "debug", skip(self))]
     pub fn get_client_log_level(&self, handle: usize) -> Result<LogLevel> {
         let result = unsafe { (self.get_client_log_level)(handle) };
         if result < 0 {
+            error!(
+                "Failed to get log level for client handle {}: FFI returned code {}",
+                handle, result
+            );
             return Err(WhatsAppError::ffi_call_failed(
                 result,
                 format!("Failed to get client log level for handle {}", handle),
             ));
         }
-        LogLevel::from_i32(result).ok_or_else(|| WhatsAppError::InvalidLogLevel { level: result })
+        match LogLevel::from_i32(result) {
+            Some(level) => {
+                debug!(
+                    "Current log level for client handle {}: {:?}",
+                    handle, level
+                );
+                Ok(level)
+            }
+            None => {
+                error!(
+                    "Invalid log level returned for client handle {}: {}",
+                    handle, result
+                );
+                Err(WhatsAppError::InvalidLogLevel { level: result })
+            }
+        }
     }
 }
 
 /// Implement Drop for safe cleanup of the library
 impl Drop for FfiBindings {
     fn drop(&mut self) {
+        info!("Dropping FFI bindings - cleaning up library resources");
+
         // Manually drop the library to ensure proper cleanup
         // This is safe because we control the lifetime
         unsafe {
             ManuallyDrop::drop(&mut self._library);
         }
-        tracing::debug!("FfiBindings: Library safely dropped");
+
+        info!("FFI bindings dropped successfully - library resources cleaned up");
     }
 }

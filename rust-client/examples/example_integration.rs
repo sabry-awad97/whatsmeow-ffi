@@ -214,7 +214,7 @@ async fn _demonstrate_error_handling(client: &WhatsAppClient) {
     // Example 1: Invalid phone number
     match client.send_message("invalid-phone", "test").await {
         Ok(()) => println!("✅ Message sent (unexpected)"),
-        Err(WhatsAppError::InvalidJid(jid)) => {
+        Err(WhatsAppError::InvalidJid { jid, .. }) => {
             println!("❌ Invalid JID as expected: {}", jid);
         }
         Err(e) => println!("❌ Other error: {}", e),
