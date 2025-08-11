@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use std::any::Any;
 
 use super::{entities::LogLevel, errors::Result};
 
@@ -31,13 +32,13 @@ pub trait WhatsAppClientPort: Send + Sync {
 
     /// Get log level for this specific client
     fn get_client_log_level(&self) -> Result<LogLevel>;
+
+    /// Downcast to concrete type for advanced operations
+    fn as_any(&self) -> &dyn Any;
 }
 
 /// Port for FFI operations
 pub trait FfiPort: Send + Sync {
-    /// Create a new client handle
-    fn create_client(&self, db_path: &str) -> Result<usize>;
-
     /// Connect the client
     fn connect(&self, handle: usize) -> Result<()>;
 

@@ -74,40 +74,50 @@ impl WhatsAppAdapter {
     }
 
     /// Take the event receiver (can only be called once)
-    pub fn event_receiver(&mut self) -> mpsc::UnboundedReceiver<WhatsAppEvent> {
+    pub fn event_receiver(&mut self) -> Result<mpsc::UnboundedReceiver<WhatsAppEvent>> {
         self.event_receiver
             .take()
-            .expect("Event receiver can only be taken once")
+            .ok_or_else(|| WhatsAppError::Internal("Event receiver already taken".to_string()))
     }
 
-    /// Safely destroy the client handle
-    pub fn destroy(&self) {
+    /// Async-compatible destroy method that doesn't block the runtime
+    pub async fn destroy_async(&self) -> Result<()> {
         if !self
             .destroyed
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            // Only destroy once
-            tracing::info!("Destroying WhatsApp client handle {}", self.handle);
+            tracing::info!("Destroying client handle asynchronously: {}", self.handle);
 
-            // Use spawn_blocking to avoid blocking the async runtime during cleanup
             let ffi = Arc::clone(&self.ffi);
             let handle = self.handle;
 
-            std::thread::spawn(move || {
+            // Use spawn_blocking for async-compatible FFI cleanup
+            tokio::task::spawn_blocking(move || {
                 tracing::info!("Calling FFI destroy_client for handle {}", handle);
                 let result = ffi.destroy_client(handle);
-                match result {
+                match &result {
                     Ok(_) => tracing::info!("Successfully destroyed client handle {}", handle),
-                    Err(e) => tracing::warn!("Error destroying client handle {}: {}", handle, e),
+                    Err(e) => tracing::error!("Failed to destroy client handle {}: {}", handle, e),
                 }
+                result
             })
-            .join()
-            .unwrap_or_else(|e| {
-                tracing::error!("Thread panic during client destruction: {:?}", e);
-            });
+            .await
+            .map_err(|e| {
+                tracing::error!("Task join error during client destruction: {}", e);
+                WhatsAppError::Internal(format!("Task join error during destruction: {}", e))
+            })??;
 
-            tracing::info!("Client handle {} destruction completed", self.handle);
+            tracing::info!(
+                "Client handle {} destruction completed asynchronously",
+                self.handle
+            );
         }
+        Ok(())
+    }
+
+    /// Check if the client has been destroyed
+    pub fn is_destroyed(&self) -> bool {
+        self.destroyed.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -143,7 +153,7 @@ impl WhatsAppClientPort for WhatsAppAdapter {
 
         // After disconnect attempt, destroy the client handle
         // This ensures cleanup even if disconnect failed
-        self.destroy();
+        self.destroy_async().await?;
 
         result
     }
@@ -187,13 +197,54 @@ impl WhatsAppClientPort for WhatsAppAdapter {
     fn get_client_log_level(&self) -> Result<LogLevel> {
         self.ffi.get_client_log_level(self.handle)
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 impl Drop for WhatsAppAdapter {
     fn drop(&mut self) {
         tracing::info!("Dropping WhatsAppAdapter with handle {}", self.handle);
-        // Use the safe destroy method
-        self.destroy();
+
+        // Since we can't use async in Drop, we need to spawn a task for cleanup in the background
+        // This is a fallback for cases where destroy_async wasn't called explicitly
+        if !self.destroyed.load(std::sync::atomic::Ordering::SeqCst) {
+            tracing::warn!("WhatsAppAdapter dropped without explicit destroy_async call - using fallback cleanup");
+
+            // Create a clone of self for the async task
+            let adapter_clone = WhatsAppAdapter {
+                ffi: Arc::clone(&self.ffi),
+                handle: self.handle,
+                event_receiver: None, // Already taken or not needed for cleanup
+                destroyed: std::sync::atomic::AtomicBool::new(false),
+                _background_processor: None,
+            };
+
+            // Use tokio::task::spawn to call destroy_async
+            tokio::task::spawn(async move {
+                tracing::info!(
+                    "Fallback: Calling destroy_async for handle {}",
+                    adapter_clone.handle
+                );
+                if let Err(e) = adapter_clone.destroy_async().await {
+                    tracing::error!(
+                        "Fallback cleanup failed for handle {}: {}",
+                        adapter_clone.handle,
+                        e
+                    );
+                } else {
+                    tracing::info!(
+                        "Fallback cleanup completed for handle {}",
+                        adapter_clone.handle
+                    );
+                }
+            });
+
+            // Note: We don't await the task in Drop since Drop must be synchronous
+            // The cleanup will happen in the background
+        }
+
         tracing::info!("WhatsAppAdapter drop completed for handle {}", self.handle);
     }
 }

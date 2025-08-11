@@ -24,7 +24,7 @@ impl WhatsAppClient {
     /// Create a new WhatsApp client
     pub fn new(library_path: &str, db_path: &str) -> Result<Self> {
         let mut adapter = WhatsAppAdapter::new(library_path, db_path)?;
-        let event_stream = Some(adapter.event_receiver());
+        let event_stream = Some(adapter.event_receiver()?);
 
         Ok(Self {
             adapter: Arc::new(adapter),
@@ -481,6 +481,29 @@ impl WhatsAppClient {
     /// Suppress all Go-side logging by setting level to Off
     pub fn suppress_go_logs(&self) -> Result<()> {
         self.set_log_level(LogLevel::Off)
+    }
+
+    /// Destroy the client and clean up resources asynchronously
+    ///
+    /// This method properly cleans up FFI resources without blocking the async runtime.
+    /// It should be called when the client is no longer needed to prevent resource leaks.
+    pub async fn destroy(&self) -> Result<()> {
+        if let Some(adapter) = self.adapter.as_any().downcast_ref::<WhatsAppAdapter>() {
+            adapter.destroy_async().await
+        } else {
+            Err(WhatsAppError::Internal(
+                "Unable to downcast adapter for destroy operation".to_string(),
+            ))
+        }
+    }
+
+    /// Check if the client has been destroyed
+    pub fn is_destroyed(&self) -> bool {
+        if let Some(adapter) = self.adapter.as_any().downcast_ref::<WhatsAppAdapter>() {
+            adapter.is_destroyed()
+        } else {
+            false
+        }
     }
 }
 

@@ -335,14 +335,6 @@ impl FfiBindings {
 }
 
 impl FfiPort for FfiBindings {
-    fn create_client(&self, _db_path: &str) -> Result<usize> {
-        warn!("Deprecated create_client method called - use create_client_with_callback instead");
-        // This method is not used directly; use create_client_with_callback instead
-        Err(WhatsAppError::Internal(
-            "Use create_client_with_callback instead".to_string(),
-        ))
-    }
-
     #[instrument(level = "debug", skip(self))]
     fn connect(&self, handle: usize) -> Result<()> {
         debug!("Attempting to connect client with handle: {}", handle);
