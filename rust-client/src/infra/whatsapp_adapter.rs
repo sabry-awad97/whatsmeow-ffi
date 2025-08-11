@@ -9,7 +9,7 @@ use crate::{
         errors::{Result, WhatsAppError},
         ports::{FfiPort, WhatsAppClientPort},
     },
-    ffi::bindings::FfiBindings,
+    ffi::bindings::{spawn_event_processor, EventProcessor, FfiBindings},
 };
 
 /// Adapter that implements WhatsAppClientPort using FFI bindings
@@ -18,25 +18,53 @@ pub struct WhatsAppAdapter {
     handle: usize,
     event_receiver: Option<mpsc::UnboundedReceiver<WhatsAppEvent>>,
     destroyed: std::sync::atomic::AtomicBool,
+    _background_processor: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl WhatsAppAdapter {
-    /// Create a new WhatsApp adapter
+    /// Create a new WhatsApp adapter with optimized event processing
     pub fn new(library_path: &str, db_path: &str) -> Result<Self> {
         let ffi = Arc::new(FfiBindings::load(library_path)?);
 
-        // Create event channel
+        // Create event channel for parsed events
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
         let event_sender = Arc::new(event_sender);
 
-        // Create client with callback
-        let handle = ffi.create_client_with_callback(db_path, event_sender)?;
+        // Create client with optimized callback that returns raw event receiver
+        let (handle, raw_receiver) =
+            ffi.create_client_with_callback(db_path, event_sender.clone())?;
+
+        // Create event processor and spawn background processing task
+        let (event_processor, _) = EventProcessor::new(event_sender);
+        let event_processor = Arc::new(event_processor);
+        let background_processor = spawn_event_processor(raw_receiver, event_processor);
 
         Ok(Self {
             ffi,
             handle,
             event_receiver: Some(event_receiver),
             destroyed: std::sync::atomic::AtomicBool::new(false),
+            _background_processor: Some(background_processor),
+        })
+    }
+
+    /// Create a new WhatsApp adapter with legacy event processing (for compatibility)
+    pub fn new_legacy(library_path: &str, db_path: &str) -> Result<Self> {
+        let ffi = Arc::new(FfiBindings::load(library_path)?);
+
+        // Create event channel
+        let (event_sender, event_receiver) = mpsc::unbounded_channel();
+        let event_sender = Arc::new(event_sender);
+
+        // Create client with legacy callback
+        let handle = ffi.create_client_with_callback_legacy(db_path, event_sender)?;
+
+        Ok(Self {
+            ffi,
+            handle,
+            event_receiver: Some(event_receiver),
+            destroyed: std::sync::atomic::AtomicBool::new(false),
+            _background_processor: None,
         })
     }
 

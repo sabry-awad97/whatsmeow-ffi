@@ -18,6 +18,114 @@ use crate::core::{
     ports::FfiPort,
 };
 
+/// Raw event data received from C callback before JSON parsing
+#[derive(Debug, Clone)]
+pub struct RawEvent {
+    pub event_type: i32,
+    pub data: String,
+    pub timestamp: std::time::Instant,
+}
+
+/// Event processing context that handles both raw events and parsed events
+pub struct EventProcessor {
+    raw_sender: mpsc::UnboundedSender<RawEvent>,
+    parsed_sender: Arc<mpsc::UnboundedSender<WhatsAppEvent>>,
+}
+
+impl EventProcessor {
+    /// Create a new event processor with separate channels for raw and parsed events
+    pub fn new(
+        parsed_sender: Arc<mpsc::UnboundedSender<WhatsAppEvent>>,
+    ) -> (Self, mpsc::UnboundedReceiver<RawEvent>) {
+        let (raw_sender, raw_receiver) = mpsc::unbounded_channel();
+
+        let processor = Self {
+            raw_sender,
+            parsed_sender,
+        };
+
+        (processor, raw_receiver)
+    }
+
+    /// Get the raw event sender for use in FFI callbacks
+    pub fn raw_sender(&self) -> &mpsc::UnboundedSender<RawEvent> {
+        &self.raw_sender
+    }
+
+    /// Process a raw event into a parsed event (called from background task)
+    pub fn parse_raw_event(&self, raw_event: RawEvent) -> Result<WhatsAppEvent> {
+        let event = match raw_event.event_type {
+            1 => {
+                // QR_CODE
+                let qr_event: QRCodeEvent = serde_json::from_str(&raw_event.data).map_err(|e| {
+                    WhatsAppError::event_parsing_failed(1, format!("QR code parsing failed: {}", e))
+                })?;
+                WhatsAppEvent::QRCode(qr_event.code)
+            }
+            2 => {
+                // MESSAGE_RECEIVED
+                let msg_event: MessageEvent =
+                    serde_json::from_str(&raw_event.data).map_err(|e| {
+                        WhatsAppError::event_parsing_failed(
+                            2,
+                            format!("Message parsing failed: {}", e),
+                        )
+                    })?;
+                let message = crate::core::entities::Message {
+                    from: msg_event.from,
+                    message_type: msg_event.message_type,
+                    timestamp: msg_event.timestamp,
+                    message_id: msg_event.message_id,
+                };
+                WhatsAppEvent::MessageReceived(Box::new(message))
+            }
+            3 => {
+                // CONNECTION_STATUS
+                let status_event: ConnectionStatusEvent = serde_json::from_str(&raw_event.data)
+                    .map_err(|e| {
+                        WhatsAppError::event_parsing_failed(
+                            3,
+                            format!("Connection status parsing failed: {}", e),
+                        )
+                    })?;
+                WhatsAppEvent::ConnectionStatusChanged {
+                    status: status_event.status.into(),
+                    reason: status_event.reason,
+                }
+            }
+            4 => {
+                // ERROR
+                let error_event: ErrorEvent =
+                    serde_json::from_str(&raw_event.data).map_err(|e| {
+                        WhatsAppError::event_parsing_failed(
+                            4,
+                            format!("Error event parsing failed: {}", e),
+                        )
+                    })?;
+                WhatsAppEvent::Error {
+                    code: error_event.code,
+                    message: error_event.message,
+                }
+            }
+            _ => {
+                return Err(WhatsAppError::invalid_event_type(raw_event.event_type));
+            }
+        };
+
+        Ok(event)
+    }
+
+    /// Send a parsed event to the application
+    pub fn send_parsed_event(&self, event: WhatsAppEvent) -> Result<()> {
+        self.parsed_sender.send(event).map_err(|e| {
+            WhatsAppError::channel_error(
+                "send_parsed_event",
+                format!("Failed to send parsed event: {}", e),
+            )
+        })
+    }
+}
+
 use super::types::*;
 
 /// FFI bindings for the WhatsApp shared library with safe memory management
@@ -120,8 +228,39 @@ impl FfiBindings {
         }
     }
 
-    /// Create a new client with event callback
+    /// Create a new client with optimized event callback processing
     pub fn create_client_with_callback(
+        &self,
+        db_path: &str,
+        event_sender: Arc<mpsc::UnboundedSender<WhatsAppEvent>>,
+    ) -> Result<(usize, mpsc::UnboundedReceiver<RawEvent>)> {
+        let db_path_cstr = CString::new(db_path)
+            .map_err(|_| WhatsAppError::Internal("Invalid db_path string".to_string()))?;
+
+        // Create event processor for optimized event handling
+        let (event_processor, raw_receiver) = EventProcessor::new(event_sender);
+
+        // Box the event processor to pass as user data
+        let user_data = Box::into_raw(Box::new(event_processor)) as *mut c_void;
+
+        unsafe {
+            let handle =
+                (self.create_client)(db_path_cstr.as_ptr(), optimized_event_callback, user_data);
+
+            if handle == 0 {
+                // Clean up user data on failure
+                let _ = Box::from_raw(user_data as *mut EventProcessor);
+                return Err(WhatsAppError::Internal(
+                    "Failed to create client".to_string(),
+                ));
+            }
+
+            Ok((handle, raw_receiver))
+        }
+    }
+
+    /// Legacy method for backward compatibility - creates client with old callback system
+    pub fn create_client_with_callback_legacy(
         &self,
         db_path: &str,
         event_sender: Arc<mpsc::UnboundedSender<WhatsAppEvent>>,
@@ -129,7 +268,7 @@ impl FfiBindings {
         let db_path_cstr = CString::new(db_path)
             .map_err(|_| WhatsAppError::Internal("Invalid db_path string".to_string()))?;
 
-        // Box the sender to pass as user data
+        // Box the sender to pass as user data (legacy approach)
         let user_data = Box::into_raw(Box::new(event_sender)) as *mut c_void;
 
         unsafe {
@@ -227,7 +366,66 @@ impl FfiPort for FfiBindings {
     }
 }
 
-/// Event callback function called from C with panic safety and bounds checking
+/// Optimized event callback that only queues raw events for background processing
+unsafe extern "C" fn optimized_event_callback(
+    event_type: c_int,
+    data: *const c_char,
+    user_data: *mut c_void,
+) {
+    // Add panic boundary to prevent panics from propagating to C
+    let result = std::panic::catch_unwind(|| {
+        // Validate inputs first - minimal validation for performance
+        if user_data.is_null() || data.is_null() {
+            return;
+        }
+
+        // Bounds check event_type - only accept valid event types (1-4)
+        if !(1..=4).contains(&event_type) {
+            return;
+        }
+
+        // Fast path: just copy data and queue for background processing
+        queue_raw_event_fast(event_type, data, user_data);
+    });
+
+    if result.is_err() {
+        // Minimal error handling in callback - just log and continue
+        tracing::error!("Panic in optimized_event_callback");
+    }
+}
+
+/// Fast raw event queuing - minimal processing in C callback thread
+fn queue_raw_event_fast(event_type: c_int, data: *const c_char, user_data: *mut c_void) {
+    // Get the event processor from user data
+    let event_processor = unsafe {
+        // Quick alignment check
+        if (user_data as usize) % std::mem::align_of::<EventProcessor>() != 0 {
+            return;
+        }
+        &*(user_data as *const EventProcessor)
+    };
+
+    // Copy C string data immediately - this is the only potentially expensive operation
+    let data_copy = match unsafe { CStr::from_ptr(data).to_string_lossy() } {
+        std::borrow::Cow::Borrowed(s) => s.to_string(),
+        std::borrow::Cow::Owned(s) => s,
+    };
+
+    // Create raw event with timestamp
+    let raw_event = RawEvent {
+        event_type,
+        data: data_copy,
+        timestamp: std::time::Instant::now(),
+    };
+
+    // Send to background processing queue - non-blocking
+    if event_processor.raw_sender().send(raw_event).is_err() {
+        // Channel closed - this is expected during shutdown, so don't log
+    }
+}
+
+/// Legacy event callback function with full processing in callback thread
+/// Kept for backward compatibility
 unsafe extern "C" fn event_callback(
     event_type: c_int,
     data: *const c_char,
@@ -372,6 +570,76 @@ fn process_event_safely(event_type: c_int, data: *const c_char, user_data: *mut 
         );
         // Channel is likely closed, but this is not a critical error for the callback
     }
+}
+
+/// Background event processor that handles raw events from the optimized callback
+pub async fn process_events_background(
+    mut raw_receiver: mpsc::UnboundedReceiver<RawEvent>,
+    event_processor: Arc<EventProcessor>,
+) {
+    tracing::info!("Starting background event processor");
+
+    let mut processed_count = 0u64;
+    let mut error_count = 0u64;
+    let start_time = std::time::Instant::now();
+
+    while let Some(raw_event) = raw_receiver.recv().await {
+        // Calculate processing latency
+        let processing_latency = raw_event.timestamp.elapsed();
+
+        // Parse the raw event
+        match event_processor.parse_raw_event(raw_event) {
+            Ok(parsed_event) => {
+                // Send parsed event to application
+                if let Err(e) = event_processor.send_parsed_event(parsed_event) {
+                    error_count += 1;
+                    tracing::warn!("Failed to send parsed event: {}", e);
+                } else {
+                    processed_count += 1;
+
+                    // Log performance metrics periodically
+                    if processed_count % 100 == 0 {
+                        let elapsed = start_time.elapsed();
+                        let rate = processed_count as f64 / elapsed.as_secs_f64();
+                        tracing::debug!(
+                            "Event processing stats: {} processed, {} errors, {:.2} events/sec, last latency: {:?}",
+                            processed_count, error_count, rate, processing_latency
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                error_count += 1;
+                tracing::warn!("Failed to parse raw event: {}", e);
+
+                // Log error details for debugging
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    tracing::debug!("Raw event that failed to parse: {:?}", e);
+                }
+            }
+        }
+
+        // Warn if processing latency is high
+        if processing_latency > std::time::Duration::from_millis(100) {
+            tracing::warn!("High event processing latency: {:?}", processing_latency);
+        }
+    }
+
+    tracing::info!(
+        "Background event processor stopped. Final stats: {} processed, {} errors",
+        processed_count,
+        error_count
+    );
+}
+
+/// Utility function to spawn the background event processor
+pub fn spawn_event_processor(
+    raw_receiver: mpsc::UnboundedReceiver<RawEvent>,
+    event_processor: Arc<EventProcessor>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        process_events_background(raw_receiver, event_processor).await;
+    })
 }
 
 impl FfiBindings {
