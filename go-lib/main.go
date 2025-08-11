@@ -7,6 +7,7 @@ package main
 import "C"
 
 import (
+	"log"
 	"unsafe"
 )
 
@@ -41,12 +42,16 @@ func whatsapp_connect(handle C.uintptr_t) C.int {
 
 //export whatsapp_disconnect
 func whatsapp_disconnect(handle C.uintptr_t) C.int {
+	log.Printf("[DEBUG] FFI: whatsapp_disconnect called with handle %d", handle)
 	client := getClient(uintptr(handle))
 	if client == nil {
+		log.Printf("[DEBUG] FFI: Invalid handle %d", handle)
 		return C.int(ErrorInvalidHandle)
 	}
 
+	log.Printf("[DEBUG] FFI: Calling client.Disconnect()")
 	client.Disconnect()
+	log.Printf("[DEBUG] FFI: client.Disconnect() completed")
 	return C.int(ErrorNone)
 }
 
@@ -87,13 +92,20 @@ func whatsapp_is_connected(handle C.uintptr_t) C.int {
 
 //export whatsapp_destroy_client
 func whatsapp_destroy_client(handle C.uintptr_t) C.int {
+	log.Printf("[DEBUG] FFI: whatsapp_destroy_client called with handle %d", handle)
 	client := getClient(uintptr(handle))
 	if client == nil {
+		log.Printf("[DEBUG] FFI: Invalid handle %d for destroy", handle)
 		return C.int(ErrorInvalidHandle)
 	}
 
+	log.Printf("[DEBUG] FFI: Calling client.Cleanup()")
 	client.Cleanup()
+	log.Printf("[DEBUG] FFI: client.Cleanup() completed")
+
+	log.Printf("[DEBUG] FFI: Unregistering client handle %d", handle)
 	unregisterClient(uintptr(handle))
+	log.Printf("[DEBUG] FFI: Client handle %d unregistered", handle)
 	return C.int(ErrorNone)
 }
 

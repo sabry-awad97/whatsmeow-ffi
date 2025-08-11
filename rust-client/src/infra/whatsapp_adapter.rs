@@ -59,7 +59,26 @@ impl WhatsAppAdapter {
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             // Only destroy once
-            let _ = self.ffi.destroy_client(self.handle);
+            tracing::info!("Destroying WhatsApp client handle {}", self.handle);
+
+            // Use spawn_blocking to avoid blocking the async runtime during cleanup
+            let ffi = Arc::clone(&self.ffi);
+            let handle = self.handle;
+
+            std::thread::spawn(move || {
+                tracing::info!("Calling FFI destroy_client for handle {}", handle);
+                let result = ffi.destroy_client(handle);
+                match result {
+                    Ok(_) => tracing::info!("Successfully destroyed client handle {}", handle),
+                    Err(e) => tracing::warn!("Error destroying client handle {}: {}", handle, e),
+                }
+            })
+            .join()
+            .unwrap_or_else(|e| {
+                tracing::error!("Thread panic during client destruction: {:?}", e);
+            });
+
+            tracing::info!("Client handle {} destruction completed", self.handle);
         }
     }
 }
@@ -77,14 +96,25 @@ impl WhatsAppClientPort for WhatsAppAdapter {
     }
 
     async fn disconnect(&self) -> Result<()> {
+        tracing::info!("Disconnecting WhatsApp client handle {}", self.handle);
+
         let ffi = Arc::clone(&self.ffi);
         let handle = self.handle;
 
-        let result = tokio::task::spawn_blocking(move || ffi.disconnect(handle))
-            .await
-            .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?;
+        let result = tokio::task::spawn_blocking(move || {
+            tracing::info!("Calling FFI disconnect for handle {}", handle);
+            ffi.disconnect(handle)
+        })
+        .await
+        .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?;
 
-        // After successful disconnect, destroy the client handle
+        match &result {
+            Ok(_) => tracing::info!("Successfully disconnected client handle {}", self.handle),
+            Err(e) => tracing::warn!("Error disconnecting client handle {}: {}", self.handle, e),
+        }
+
+        // After disconnect attempt, destroy the client handle
+        // This ensures cleanup even if disconnect failed
         self.destroy();
 
         result
@@ -117,7 +147,9 @@ impl WhatsAppClientPort for WhatsAppAdapter {
 
 impl Drop for WhatsAppAdapter {
     fn drop(&mut self) {
+        tracing::info!("Dropping WhatsAppAdapter with handle {}", self.handle);
         // Use the safe destroy method
         self.destroy();
+        tracing::info!("WhatsAppAdapter drop completed for handle {}", self.handle);
     }
 }

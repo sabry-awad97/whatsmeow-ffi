@@ -60,6 +60,15 @@ type ErrorEvent struct {
 	Message string `json:"message"`
 }
 
+// marshalEvent centralizes JSON serialization of events
+func marshalEvent(evt interface{}) (string, error) {
+	jsonData, err := json.Marshal(evt)
+	if err != nil {
+		return "", err
+	}
+	return string(jsonData), nil
+}
+
 // Helper function to send events via callback with safety checks
 func sendEvent(callback C.EventCallback, userData unsafe.Pointer, eventType C.int, data interface{}) {
 	// Safety check: ensure callback is not null
@@ -75,27 +84,57 @@ func sendEvent(callback C.EventCallback, userData unsafe.Pointer, eventType C.in
 		}
 	}()
 
-	jsonData, err := json.Marshal(data)
+	jsonString, err := marshalEvent(data)
 	if err != nil {
-		// Send error event instead
+		// Send error event instead using marshalEvent for consistency
 		errorData := ErrorEvent{
 			Code:    int(ErrorInternal),
 			Message: "Failed to serialize event data: " + err.Error(),
 		}
-		if errorJson, jsonErr := json.Marshal(errorData); jsonErr == nil {
-			cStr := C.CString(string(errorJson))
+		if errorJson, jsonErr := marshalEvent(errorData); jsonErr == nil {
+			cStr := C.CString(errorJson)
 			if cStr != nil {
-				defer C.free(unsafe.Pointer(cStr))
-				// Call through a C shim to invoke the callback function pointer
-				C.call_event_callback(callback, C.EVENT_ERROR, cStr, userData)
+				defer func() {
+					if r := recover(); r != nil {
+						fmt.Printf("Recovered from panic during error C.free: %v\n", r)
+					} else {
+						C.free(unsafe.Pointer(cStr))
+					}
+				}()
+
+				// Safe callback invocation for error events
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							fmt.Printf("Recovered from panic during error callback: %v\n", r)
+						}
+					}()
+					C.call_event_callback(callback, C.EVENT_ERROR, cStr, userData)
+				}()
 			}
 		}
 		return
 	}
 
-	cStr := C.CString(string(jsonData))
+	cStr := C.CString(jsonString)
 	if cStr != nil {
-		defer C.free(unsafe.Pointer(cStr))
-		C.call_event_callback(callback, eventType, cStr, userData)
+		defer func() {
+			// Additional safety: recover from potential panics during C.free
+			if r := recover(); r != nil {
+				fmt.Printf("Recovered from panic during C.free: %v\n", r)
+			} else {
+				C.free(unsafe.Pointer(cStr))
+			}
+		}()
+
+		// Additional safety: recover from potential panics during callback
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Printf("Recovered from panic during callback: %v\n", r)
+				}
+			}()
+			C.call_event_callback(callback, eventType, cStr, userData)
+		}()
 	}
 }

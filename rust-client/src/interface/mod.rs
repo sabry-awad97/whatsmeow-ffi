@@ -104,15 +104,32 @@ impl WhatsAppClient {
                 println!("{}", "═".repeat(50).bright_blue());
                 println!("{}", "📱 Disconnecting from WhatsApp...".bright_cyan());
 
-                // Attempt graceful disconnect
-                if let Err(e) = self.disconnect().await {
-                    warn!("Error during disconnect: {}", e);
-                    println!("{}", format!("⚠️  Disconnect warning: {}", e).bright_yellow());
-                } else {
-                    println!("{}", "✅ Successfully disconnected from WhatsApp".bright_green());
+                // Attempt graceful disconnect with timeout
+                let disconnect_result = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    self.disconnect()
+                ).await;
+
+                match disconnect_result {
+                    Ok(Ok(_)) => {
+                        println!("{}", "✅ Successfully disconnected from WhatsApp".bright_green());
+                        info!("Disconnect completed successfully");
+                    }
+                    Ok(Err(e)) => {
+                        warn!("Error during disconnect: {}", e);
+                        println!("{}", format!("⚠️  Disconnect warning: {}", e).bright_yellow());
+                    }
+                    Err(_) => {
+                        warn!("Disconnect timeout, forcing shutdown");
+                        println!("{}", "⚠️  Disconnect timeout, forcing cleanup".bright_yellow());
+                    }
                 }
 
                 println!("{}", "🔄 Cleaning up resources...".bright_cyan());
+
+                // Give a moment for any final cleanup
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
                 println!("{}", "✨ Shutdown complete. Thank you for using WhatsApp FFI!".bright_green().bold());
                 println!("{}", "═".repeat(50).bright_blue());
                 println!();

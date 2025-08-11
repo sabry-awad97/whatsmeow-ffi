@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 	"unsafe"
@@ -25,15 +26,17 @@ import "C"
 
 // WhatsAppClient wraps the whatsmeow client with FFI-friendly interface
 type WhatsAppClient struct {
-	client    *whatsmeow.Client
-	container *sqlstore.Container
-	callback  C.EventCallback
-	userData  unsafe.Pointer
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.RWMutex
-	connected bool
-	shutdown  bool // Flag to prevent callbacks after shutdown
+	client          *whatsmeow.Client
+	container       *sqlstore.Container
+	callback        C.EventCallback
+	userData        unsafe.Pointer
+	ctx             context.Context
+	cancel          context.CancelFunc
+	mu              sync.RWMutex
+	connected       bool
+	shutdown        bool           // Flag to prevent callbacks after shutdown
+	shutdownDone    chan struct{}  // Channel to signal shutdown completion
+	activeCallbacks sync.WaitGroup // Track active callbacks
 }
 
 // Global client registry to manage multiple instances
@@ -95,12 +98,16 @@ func NewWhatsAppClient(dbPath string, callback C.EventCallback, userData unsafe.
 	client := whatsmeow.NewClient(deviceStore, clientLog)
 
 	waClient := &WhatsAppClient{
-		client:    client,
-		container: container,
-		callback:  callback,
-		userData:  userData,
-		ctx:       ctx,
-		cancel:    cancel,
+		client:          client,
+		container:       container,
+		callback:        callback,
+		userData:        userData,
+		ctx:             ctx,
+		cancel:          cancel,
+		connected:       false,
+		shutdown:        false,
+		shutdownDone:    make(chan struct{}),
+		activeCallbacks: sync.WaitGroup{},
 	}
 
 	// Set up event handlers
@@ -120,6 +127,18 @@ func (w *WhatsAppClient) safeSendEvent(eventType C.int, data interface{}) {
 	if shutdown || callback == nil {
 		return
 	}
+
+	// Track active callback
+	w.activeCallbacks.Add(1)
+	defer w.activeCallbacks.Done()
+
+	// Double-check shutdown status after acquiring callback tracking
+	w.mu.RLock()
+	if w.shutdown {
+		w.mu.RUnlock()
+		return
+	}
+	w.mu.RUnlock()
 
 	sendEvent(callback, userData, eventType, data)
 }
@@ -257,20 +276,35 @@ func (w *WhatsAppClient) Connect() error {
 
 // Disconnect closes the WhatsApp connection
 func (w *WhatsAppClient) Disconnect() {
+	log.Printf("[DEBUG] Disconnect: Starting disconnect process")
+
 	w.mu.Lock()
+	if w.shutdown {
+		w.mu.Unlock()
+		log.Printf("[DEBUG] Disconnect: Already shutdown, returning")
+		return
+	}
 	w.shutdown = true
 	w.connected = false
 	w.mu.Unlock()
 
+	log.Printf("[DEBUG] Disconnect: Set shutdown flag, disconnecting client")
+
 	// Give a small delay to allow any pending callbacks to complete
 	// This prevents race conditions during shutdown
 	if w.client != nil {
+		log.Printf("[DEBUG] Disconnect: Calling client.Disconnect()")
 		w.client.Disconnect()
+		log.Printf("[DEBUG] Disconnect: Client disconnected")
 	}
 
 	if w.cancel != nil {
+		log.Printf("[DEBUG] Disconnect: Cancelling context")
 		w.cancel()
+		log.Printf("[DEBUG] Disconnect: Context cancelled")
 	}
+
+	log.Printf("[DEBUG] Disconnect: Disconnect process completed")
 }
 
 // SendMessage sends a text message to the specified JID
@@ -309,33 +343,64 @@ func (w *WhatsAppClient) IsConnected() bool {
 
 // Cleanup performs cleanup operations
 func (w *WhatsAppClient) Cleanup() {
+	log.Printf("[DEBUG] Cleanup: Starting cleanup process")
+
 	w.mu.Lock()
+	if w.shutdown {
+		w.mu.Unlock()
+		log.Printf("[DEBUG] Cleanup: Already shutdown, returning")
+		return
+	}
 	w.shutdown = true
 	w.connected = false
 	w.mu.Unlock()
 
+	log.Printf("[DEBUG] Cleanup: Set shutdown flag")
+
 	// Disconnect first
 	if w.client != nil {
+		log.Printf("[DEBUG] Cleanup: Disconnecting client")
 		w.client.Disconnect()
+		log.Printf("[DEBUG] Cleanup: Client disconnected")
 	}
 
 	// Cancel context
 	if w.cancel != nil {
+		log.Printf("[DEBUG] Cleanup: Cancelling context")
 		w.cancel()
+		log.Printf("[DEBUG] Cleanup: Context cancelled")
 	}
 
-	// Give a small delay to allow any pending callbacks to complete
-	// This prevents race conditions during cleanup
-	time.Sleep(10 * time.Millisecond)
+	// Wait for all active callbacks to complete with timeout
+	log.Printf("[DEBUG] Cleanup: Waiting for active callbacks to complete")
+	done := make(chan struct{})
+	go func() {
+		w.activeCallbacks.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		log.Printf("[DEBUG] Cleanup: All callbacks completed")
+	case <-time.After(100 * time.Millisecond):
+		log.Printf("[DEBUG] Cleanup: Timeout waiting for callbacks, proceeding")
+	}
 
 	// Clear callback to prevent further invocations
 	w.mu.Lock()
+	log.Printf("[DEBUG] Cleanup: Clearing callback")
 	w.callback = nil
 	w.mu.Unlock()
 
 	// Close database container last
 	if w.container != nil {
+		log.Printf("[DEBUG] Cleanup: Closing database container")
 		w.container.Close()
 		w.container = nil
+		log.Printf("[DEBUG] Cleanup: Database container closed")
 	}
+
+	// Signal shutdown completion
+	close(w.shutdownDone)
+	log.Printf("[DEBUG] Cleanup: Cleanup process completed")
 }
