@@ -1,5 +1,36 @@
 use serde::{Deserialize, Serialize};
 
+/// Represents logging levels for the WhatsApp FFI library
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(i32)]
+pub enum LogLevel {
+    Off = 0,
+    Error = 1,
+    Warn = 2,
+    Info = 3,
+    Debug = 4,
+}
+
+impl LogLevel {
+    /// Convert from i32 to LogLevel
+    pub fn from_i32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(LogLevel::Off),
+            1 => Some(LogLevel::Error),
+            2 => Some(LogLevel::Warn),
+            3 => Some(LogLevel::Info),
+            4 => Some(LogLevel::Debug),
+            _ => None,
+        }
+    }
+}
+
+impl Default for LogLevel {
+    fn default() -> Self {
+        LogLevel::Info
+    }
+}
+
 /// Represents a WhatsApp message
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {

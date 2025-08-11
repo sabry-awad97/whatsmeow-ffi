@@ -37,6 +37,15 @@ typedef enum {
     ERROR_INTERNAL = 5
 } ErrorCode;
 
+// Log levels
+typedef enum {
+    LOG_LEVEL_OFF = 0,
+    LOG_LEVEL_ERROR = 1,
+    LOG_LEVEL_WARN = 2,
+    LOG_LEVEL_INFO = 3,
+    LOG_LEVEL_DEBUG = 4
+} LogLevel;
+
 // C shim to call the function pointer safely
 static inline void call_event_callback(EventCallback cb, int event_type, const char* data, void* user_data) {
     if (cb != NULL) {

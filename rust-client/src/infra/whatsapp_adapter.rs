@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     core::{
-        entities::WhatsAppEvent,
+        entities::{LogLevel, WhatsAppEvent},
         errors::{Result, WhatsAppError},
         ports::{FfiPort, WhatsAppClientPort},
     },
@@ -142,6 +142,22 @@ impl WhatsAppClientPort for WhatsAppAdapter {
 
     fn has_events(&self) -> bool {
         self.event_receiver.is_some()
+    }
+
+    fn set_global_log_level(&self, level: LogLevel) -> Result<()> {
+        self.ffi.set_global_log_level(level)
+    }
+
+    fn get_global_log_level(&self) -> Result<LogLevel> {
+        self.ffi.get_global_log_level()
+    }
+
+    fn set_client_log_level(&self, level: LogLevel) -> Result<()> {
+        self.ffi.set_client_log_level(self.handle, level)
+    }
+
+    fn get_client_log_level(&self) -> Result<LogLevel> {
+        self.ffi.get_client_log_level(self.handle)
     }
 }
 

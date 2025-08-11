@@ -138,5 +138,59 @@ func whatsapp_free_string(str *C.char) {
 	C.free(unsafe.Pointer(str))
 }
 
+//export whatsapp_set_log_level
+func whatsapp_set_log_level(level C.int) C.int {
+	logLevel := LogLevel(level)
+	log.Printf("[DEBUG] FFI: Setting global log level to %s (%d)", logLevel.String(), level)
+
+	SetGlobalLogLevel(logLevel)
+
+	log.Printf("[DEBUG] FFI: Global log level set successfully")
+	return C.int(ErrorNone)
+}
+
+//export whatsapp_get_log_level
+func whatsapp_get_log_level() C.int {
+	level := GetGlobalLogLevel()
+	log.Printf("[DEBUG] FFI: Current global log level is %s (%d)", level.String(), int(level))
+	return C.int(level)
+}
+
+//export whatsapp_set_client_log_level
+func whatsapp_set_client_log_level(handle C.uintptr_t, level C.int) C.int {
+	log.Printf("[DEBUG] FFI: Setting client log level for handle %d to %d", handle, level)
+
+	client := getClient(uintptr(handle))
+	if client == nil {
+		log.Printf("[DEBUG] FFI: Invalid handle %d for log level setting", handle)
+		return C.int(ErrorInvalidHandle)
+	}
+
+	logLevel := LogLevel(level)
+	client.logger.SetLevel(logLevel)
+
+	log.Printf("[DEBUG] FFI: Client log level set to %s for handle %d", logLevel.String(), handle)
+	return C.int(ErrorNone)
+}
+
+//export whatsapp_get_client_log_level
+func whatsapp_get_client_log_level(handle C.uintptr_t) C.int {
+	client := getClient(uintptr(handle))
+	if client == nil {
+		log.Printf("[DEBUG] FFI: Invalid handle %d for log level getting", handle)
+		return C.int(ErrorInvalidHandle)
+	}
+
+	level := client.logger.GetLevel()
+	log.Printf("[DEBUG] FFI: Client log level for handle %d is %s (%d)", handle, level.String(), int(level))
+	return C.int(level)
+}
+
+// Initialize global logger on library load
+func init() {
+	// Initialize with INFO level by default, can be changed via FFI
+	InitializeLogger(LogLevelInfo, nil)
+}
+
 // Required for shared library
 func main() {}

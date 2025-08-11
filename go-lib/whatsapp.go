@@ -13,7 +13,6 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
-	waLog "go.mau.fi/whatsmeow/util/log"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -34,9 +33,10 @@ type WhatsAppClient struct {
 	cancel          context.CancelFunc
 	mu              sync.RWMutex
 	connected       bool
-	shutdown        bool           // Flag to prevent callbacks after shutdown
-	shutdownDone    chan struct{}  // Channel to signal shutdown completion
-	activeCallbacks sync.WaitGroup // Track active callbacks
+	shutdown        bool            // Flag to prevent callbacks after shutdown
+	shutdownDone    chan struct{}   // Channel to signal shutdown completion
+	activeCallbacks sync.WaitGroup  // Track active callbacks
+	logger          LoggerInterface // Configurable logger instance
 }
 
 // Global client registry to manage multiple instances
@@ -73,12 +73,17 @@ func unregisterClient(handle uintptr) {
 
 // NewWhatsAppClient creates a new WhatsApp client instance
 func NewWhatsAppClient(dbPath string, callback C.EventCallback, userData unsafe.Pointer) (*WhatsAppClient, error) {
+	return NewWhatsAppClientWithLogger(dbPath, callback, userData, GetGlobalLogger())
+}
+
+// NewWhatsAppClientWithLogger creates a new WhatsApp client instance with custom logger
+func NewWhatsAppClientWithLogger(dbPath string, callback C.EventCallback, userData unsafe.Pointer, logger LoggerInterface) (*WhatsAppClient, error) {
 	// Create context for the client
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Create database container
-	dbLog := waLog.Stdout("Database", "INFO", true)
-	container, err := sqlstore.New(ctx, "sqlite3", "file:"+dbPath+"?_foreign_keys=on", dbLog)
+	// Create database container with configurable logging
+	dbLogger := NewWhatsAppLoggerAdapter(logger, "Database")
+	container, err := sqlstore.New(ctx, "sqlite3", "file:"+dbPath+"?_foreign_keys=on", dbLogger)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("failed to create database container: %w", err)
@@ -91,11 +96,11 @@ func NewWhatsAppClient(dbPath string, callback C.EventCallback, userData unsafe.
 		return nil, fmt.Errorf("failed to get device store: %w", err)
 	}
 
-	// Create client logger
-	clientLog := waLog.Stdout("Client", "INFO", true)
+	// Create client logger with configurable logging
+	clientLogger := NewWhatsAppLoggerAdapter(logger, "Client")
 
 	// Create whatsmeow client
-	client := whatsmeow.NewClient(deviceStore, clientLog)
+	client := whatsmeow.NewClient(deviceStore, clientLogger)
 
 	waClient := &WhatsAppClient{
 		client:          client,
@@ -108,6 +113,7 @@ func NewWhatsAppClient(dbPath string, callback C.EventCallback, userData unsafe.
 		shutdown:        false,
 		shutdownDone:    make(chan struct{}),
 		activeCallbacks: sync.WaitGroup{},
+		logger:          logger,
 	}
 
 	// Set up event handlers
@@ -276,19 +282,19 @@ func (w *WhatsAppClient) Connect() error {
 
 // Disconnect closes the WhatsApp connection
 func (w *WhatsAppClient) Disconnect() {
-	log.Printf("[DEBUG] Disconnect: Starting disconnect process")
+	w.logger.Debug("Disconnect: Starting disconnect process")
 
 	w.mu.Lock()
 	if w.shutdown {
 		w.mu.Unlock()
-		log.Printf("[DEBUG] Disconnect: Already shutdown, returning")
+		w.logger.Debug("Disconnect: Already shutdown, returning")
 		return
 	}
 	w.shutdown = true
 	w.connected = false
 	w.mu.Unlock()
 
-	log.Printf("[DEBUG] Disconnect: Set shutdown flag, disconnecting client")
+	w.logger.Debug("Disconnect: Set shutdown flag, disconnecting client")
 
 	// Give a small delay to allow any pending callbacks to complete
 	// This prevents race conditions during shutdown

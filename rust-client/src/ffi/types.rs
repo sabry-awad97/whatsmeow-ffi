@@ -32,6 +32,17 @@ pub enum ErrorCode {
     Internal = 5,
 }
 
+/// Log levels matching the C enum
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Off = 0,
+    Error = 1,
+    Warn = 2,
+    Info = 3,
+    Debug = 4,
+}
+
 /// Event callback function pointer type
 pub type EventCallback =
     unsafe extern "C" fn(event_type: c_int, data: *const c_char, user_data: *mut c_void);
@@ -51,3 +62,9 @@ pub type IsConnectedFn = unsafe extern "C" fn(handle: usize) -> c_int;
 pub type DestroyClientFn = unsafe extern "C" fn(handle: usize) -> c_int;
 pub type GetErrorMessageFn = unsafe extern "C" fn(error_code: c_int) -> *mut c_char;
 pub type FreeStringFn = unsafe extern "C" fn(str: *mut c_char);
+
+// Logging function signatures
+pub type SetLogLevelFn = unsafe extern "C" fn(level: c_int) -> c_int;
+pub type GetLogLevelFn = unsafe extern "C" fn() -> c_int;
+pub type SetClientLogLevelFn = unsafe extern "C" fn(handle: usize, level: c_int) -> c_int;
+pub type GetClientLogLevelFn = unsafe extern "C" fn(handle: usize) -> c_int;

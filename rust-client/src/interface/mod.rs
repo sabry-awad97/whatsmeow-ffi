@@ -7,7 +7,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     core::{
-        entities::{ConnectionStatus, WhatsAppEvent},
+        entities::{ConnectionStatus, LogLevel, WhatsAppEvent},
         errors::{Result, WhatsAppError},
         ports::WhatsAppClientPort,
     },
@@ -226,12 +226,38 @@ impl WhatsAppClient {
         })
         .await
     }
+
+    /// Set global log level for all WhatsApp clients
+    pub fn set_global_log_level(&self, level: LogLevel) -> Result<()> {
+        self.adapter.set_global_log_level(level)
+    }
+
+    /// Get current global log level
+    pub fn get_global_log_level(&self) -> Result<LogLevel> {
+        self.adapter.get_global_log_level()
+    }
+
+    /// Set log level for this specific client
+    pub fn set_log_level(&self, level: LogLevel) -> Result<()> {
+        self.adapter.set_client_log_level(level)
+    }
+
+    /// Get log level for this specific client
+    pub fn get_log_level(&self) -> Result<LogLevel> {
+        self.adapter.get_client_log_level()
+    }
+
+    /// Suppress all Go-side logging by setting level to Off
+    pub fn suppress_go_logs(&self) -> Result<()> {
+        self.set_log_level(LogLevel::Off)
+    }
 }
 
 /// Builder for WhatsApp client configuration
 pub struct WhatsAppClientBuilder {
     library_path: Option<String>,
     db_path: Option<String>,
+    log_level: Option<LogLevel>,
 }
 
 impl WhatsAppClientBuilder {
@@ -240,6 +266,7 @@ impl WhatsAppClientBuilder {
         Self {
             library_path: None,
             db_path: None,
+            log_level: None,
         }
     }
 
@@ -255,6 +282,18 @@ impl WhatsAppClientBuilder {
         self
     }
 
+    /// Set the log level for the client
+    pub fn with_log_level(mut self, level: LogLevel) -> Self {
+        self.log_level = Some(level);
+        self
+    }
+
+    /// Suppress all Go-side logging
+    pub fn suppress_go_logs(mut self) -> Self {
+        self.log_level = Some(LogLevel::Off);
+        self
+    }
+
     /// Build the WhatsApp client
     pub fn build(self) -> Result<WhatsAppClient> {
         let library_path = self
@@ -264,7 +303,14 @@ impl WhatsAppClientBuilder {
             .db_path
             .ok_or_else(|| WhatsAppError::Internal("Database path not set".to_string()))?;
 
-        WhatsAppClient::new(&library_path, &db_path)
+        let client = WhatsAppClient::new(&library_path, &db_path)?;
+
+        // Set log level if specified
+        if let Some(level) = self.log_level {
+            client.set_log_level(level)?;
+        }
+
+        Ok(client)
     }
 }
 

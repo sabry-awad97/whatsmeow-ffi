@@ -9,7 +9,9 @@ use libloading::{Library, Symbol};
 use tokio::sync::mpsc;
 
 use crate::core::{
-    entities::{ConnectionStatusEvent, ErrorEvent, MessageEvent, QRCodeEvent, WhatsAppEvent},
+    entities::{
+        ConnectionStatusEvent, ErrorEvent, LogLevel, MessageEvent, QRCodeEvent, WhatsAppEvent,
+    },
     errors::{Result, WhatsAppError},
     ports::FfiPort,
 };
@@ -27,6 +29,10 @@ pub struct FfiBindings {
     destroy_client: Symbol<'static, DestroyClientFn>,
     get_error_message: Symbol<'static, GetErrorMessageFn>,
     free_string: Symbol<'static, FreeStringFn>,
+    set_log_level: Symbol<'static, SetLogLevelFn>,
+    get_log_level: Symbol<'static, GetLogLevelFn>,
+    set_client_log_level: Symbol<'static, SetClientLogLevelFn>,
+    get_client_log_level: Symbol<'static, GetClientLogLevelFn>,
 }
 
 impl FfiBindings {
@@ -51,6 +57,14 @@ impl FfiBindings {
                 library.get::<GetErrorMessageFn>(b"whatsapp_get_error_message")?;
             let free_string = library.get::<FreeStringFn>(b"whatsapp_free_string")?;
 
+            // Load logging functions
+            let set_log_level = library.get::<SetLogLevelFn>(b"whatsapp_set_log_level")?;
+            let get_log_level = library.get::<GetLogLevelFn>(b"whatsapp_get_log_level")?;
+            let set_client_log_level =
+                library.get::<SetClientLogLevelFn>(b"whatsapp_set_client_log_level")?;
+            let get_client_log_level =
+                library.get::<GetClientLogLevelFn>(b"whatsapp_get_client_log_level")?;
+
             Ok(Self {
                 _library: ptr::read(library),
                 create_client: std::mem::transmute(create_client.into_raw()),
@@ -61,6 +75,10 @@ impl FfiBindings {
                 destroy_client: std::mem::transmute(destroy_client.into_raw()),
                 get_error_message: std::mem::transmute(get_error_message.into_raw()),
                 free_string: std::mem::transmute(free_string.into_raw()),
+                set_log_level: std::mem::transmute(set_log_level.into_raw()),
+                get_log_level: std::mem::transmute(get_log_level.into_raw()),
+                set_client_log_level: std::mem::transmute(set_client_log_level.into_raw()),
+                get_client_log_level: std::mem::transmute(get_client_log_level.into_raw()),
             })
         }
     }
@@ -238,4 +256,54 @@ unsafe extern "C" fn event_callback(
 
     // Send event through channel (ignore send errors)
     let _ = sender.send(event);
+}
+
+impl FfiBindings {
+    /// Set global log level
+    pub fn set_global_log_level(&self, level: LogLevel) -> Result<()> {
+        let result = unsafe { (self.set_log_level)(level as c_int) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(WhatsAppError::Internal(format!(
+                "Failed to set global log level: error code {}",
+                result
+            )))
+        }
+    }
+
+    /// Get global log level
+    pub fn get_global_log_level(&self) -> Result<LogLevel> {
+        let result = unsafe { (self.get_log_level)() };
+        LogLevel::from_i32(result).ok_or_else(|| {
+            WhatsAppError::Internal(format!("Invalid log level returned: {}", result))
+        })
+    }
+
+    /// Set client-specific log level
+    pub fn set_client_log_level(&self, handle: usize, level: LogLevel) -> Result<()> {
+        let result = unsafe { (self.set_client_log_level)(handle, level as c_int) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(WhatsAppError::Internal(format!(
+                "Failed to set client log level: error code {}",
+                result
+            )))
+        }
+    }
+
+    /// Get client-specific log level
+    pub fn get_client_log_level(&self, handle: usize) -> Result<LogLevel> {
+        let result = unsafe { (self.get_client_log_level)(handle) };
+        if result < 0 {
+            return Err(WhatsAppError::Internal(format!(
+                "Failed to get client log level: error code {}",
+                result
+            )));
+        }
+        LogLevel::from_i32(result).ok_or_else(|| {
+            WhatsAppError::Internal(format!("Invalid log level returned: {}", result))
+        })
+    }
 }
