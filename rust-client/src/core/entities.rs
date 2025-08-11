@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 
 /// Represents logging levels for the WhatsApp FFI library
@@ -202,4 +203,146 @@ pub struct ConnectionStatusEvent {
 pub struct ErrorEvent {
     pub code: i32,
     pub message: String,
+}
+
+// Enhanced message sending structures
+const MAX_IMAGE_SIZE: usize = 16 * 1024 * 1024; // 16MB limit
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "source_type", content = "source")]
+pub enum ImageSource {
+    #[serde(rename = "local_path")]
+    LocalPath { path: String },
+    #[serde(rename = "remote_url")]
+    RemoteUrl { url: String },
+    #[serde(rename = "base64")]
+    Base64 { data: String },
+}
+
+impl ImageSource {
+    fn validate_size(data: &[u8]) -> Result<(), String> {
+        if data.len() > MAX_IMAGE_SIZE {
+            return Err(format!(
+                "Image size {} exceeds maximum allowed size of {}",
+                data.len(),
+                MAX_IMAGE_SIZE
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
+        let path = path.as_ref();
+        tracing::debug!(path = %path.display(), "Reading image from file");
+
+        match std::fs::read(path) {
+            Ok(data) => Self::from_bytes(&data).map_err(|e| {
+                tracing::error!(
+                    error = %e,
+                    path = %path.display(),
+                    "Failed to encode image bytes"
+                );
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e)
+            }),
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    path = %path.display(),
+                    "Failed to read image file"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
+        Self::validate_size(data)?;
+        let encoded = BASE64.encode(data);
+        tracing::debug!(
+            original_size = data.len(),
+            encoded_size = encoded.len(),
+            "Encoded image bytes to base64"
+        );
+        Ok(Self::Base64 { data: encoded })
+    }
+
+    /// Detect MIME type from image data
+    pub fn detect_mime_type(data: &[u8]) -> String {
+        if data.len() >= 8 {
+            // PNG signature
+            if data.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+                return "image/png".to_string();
+            }
+            // JPEG signature
+            if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                return "image/jpeg".to_string();
+            }
+            // WebP signature
+            if data.len() >= 12
+                && data[0..4] == [0x52, 0x49, 0x46, 0x46]
+                && data[8..12] == [0x57, 0x45, 0x42, 0x50]
+            {
+                return "image/webp".to_string();
+            }
+            // GIF signature
+            if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+                return "image/gif".to_string();
+            }
+        }
+        "application/octet-stream".to_string() // Default fallback
+    }
+
+    /// Detect MIME type from file extension
+    pub fn detect_mime_type_from_path(path: &std::path::Path) -> String {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("png") => "image/png".to_string(),
+            Some("jpg") | Some("jpeg") => "image/jpeg".to_string(),
+            Some("webp") => "image/webp".to_string(),
+            Some("gif") => "image/gif".to_string(),
+            Some("bmp") => "image/bmp".to_string(),
+            Some("tiff") | Some("tif") => "image/tiff".to_string(),
+            _ => "application/octet-stream".to_string(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "type")]
+pub enum MessageContent {
+    #[serde(rename = "Text")]
+    Text {
+        text: String,
+        quoted_message_id: Option<String>,
+        mentioned_numbers: Option<Vec<String>>,
+    },
+    #[serde(rename = "Image")]
+    Image {
+        #[serde(flatten)]
+        source: ImageSource,
+        caption: Option<String>,
+        quoted_message_id: Option<String>,
+        mime_type: Option<String>,
+    },
+}
+
+impl MessageContent {
+    pub fn to_json(&self) -> String {
+        match serde_json::to_string(self) {
+            Ok(json) => {
+                tracing::debug!(
+                    message_type = match self {
+                        MessageContent::Text { .. } => "text",
+                        MessageContent::Image { .. } => "image",
+                    },
+                    json_length = json.len(),
+                    "Serialized message content"
+                );
+                json
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "Failed to serialize message content");
+                String::new()
+            }
+        }
+    }
 }

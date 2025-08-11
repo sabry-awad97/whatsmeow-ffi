@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::sync::Arc;
 
 use colored::Colorize;
@@ -7,7 +8,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     core::{
-        entities::{ConnectionStatus, LogLevel, WhatsAppEvent},
+        entities::{ConnectionStatus, ImageSource, LogLevel, MessageContent, WhatsAppEvent},
         errors::{Result, WhatsAppError},
         ports::WhatsAppClientPort,
     },
@@ -48,8 +49,22 @@ impl WhatsAppClient {
         Ok(())
     }
 
-    /// Send a text message
+    /// Send a text message (backward compatibility)
     pub async fn send_message(&self, phone_number: &str, text: &str) -> Result<()> {
+        let content = MessageContent::Text {
+            text: text.to_string(),
+            quoted_message_id: None,
+            mentioned_numbers: None,
+        };
+        self.send_message_content(phone_number, &content).await
+    }
+
+    /// Send a message with enhanced content (text, image, etc.)
+    pub async fn send_message_content(
+        &self,
+        phone_number: &str,
+        content: &MessageContent,
+    ) -> Result<()> {
         // Format phone number as JID (add @s.whatsapp.net if not present)
         let jid = if phone_number.contains('@') {
             phone_number.to_string()
@@ -57,10 +72,75 @@ impl WhatsAppClient {
             format!("{}@s.whatsapp.net", phone_number)
         };
 
-        info!("Sending message to {}: {}", jid, text);
-        self.adapter.send_message(&jid, text).await?;
-        info!("Message sent successfully");
+        let json_content = content.to_json();
+        if json_content.is_empty() {
+            return Err(WhatsAppError::Internal(
+                "Failed to serialize message content".to_string(),
+            ));
+        }
+
+        info!("Sending enhanced message to {}: {:?}", jid, content);
+
+        // For now, use the existing send_message FFI with JSON content
+        // This will be enhanced when we add specific media FFI functions
+        self.adapter.send_message(&jid, &json_content).await?;
+        info!("Enhanced message sent successfully");
         Ok(())
+    }
+
+    /// Send an image message with optional caption and MIME type
+    pub async fn send_image(
+        &self,
+        phone_number: &str,
+        source: ImageSource,
+        caption: Option<String>,
+    ) -> Result<()> {
+        // Auto-detect MIME type based on source
+        let mime_type = match &source {
+            ImageSource::LocalPath { path } => Some(ImageSource::detect_mime_type_from_path(
+                std::path::Path::new(path),
+            )),
+            ImageSource::Base64 { data } => {
+                // Decode base64 to detect MIME type from actual data
+                match BASE64.decode(data) {
+                    Ok(decoded) => Some(ImageSource::detect_mime_type(&decoded)),
+                    Err(_) => Some("application/octet-stream".to_string()),
+                }
+            }
+            ImageSource::RemoteUrl { .. } => None, // Cannot detect from URL
+        };
+
+        let content = MessageContent::Image {
+            source,
+            caption,
+            quoted_message_id: None,
+            mime_type,
+        };
+        self.send_message_content(phone_number, &content).await
+    }
+
+    /// Send an image from a local file path
+    pub async fn send_image_from_file(
+        &self,
+        phone_number: &str,
+        file_path: &str,
+        caption: Option<String>,
+    ) -> Result<()> {
+        let source = ImageSource::from_file(file_path)
+            .map_err(|e| WhatsAppError::Internal(format!("Failed to read image file: {}", e)))?;
+        self.send_image(phone_number, source, caption).await
+    }
+
+    /// Send an image from bytes
+    pub async fn send_image_from_bytes(
+        &self,
+        phone_number: &str,
+        image_data: &[u8],
+        caption: Option<String>,
+    ) -> Result<()> {
+        let source = ImageSource::from_bytes(image_data)
+            .map_err(|e| WhatsAppError::Internal(format!("Failed to encode image: {}", e)))?;
+        self.send_image(phone_number, source, caption).await
     }
 
     /// Check if the client is connected

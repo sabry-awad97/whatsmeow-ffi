@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -464,8 +467,8 @@ func (w *WhatsAppClient) Disconnect() {
 	log.Printf("[DEBUG] Disconnect: Disconnect process completed")
 }
 
-// SendMessage sends a text message to the specified JID
-func (w *WhatsAppClient) SendMessage(jid, text string) error {
+// SendMessage sends a message with enhanced content (JSON format)
+func (w *WhatsAppClient) SendMessage(jid, jsonContent string) error {
 	w.mu.RLock()
 	connected := w.connected
 	w.mu.RUnlock()
@@ -480,14 +483,129 @@ func (w *WhatsAppClient) SendMessage(jid, text string) error {
 		return fmt.Errorf("invalid JID: %w", err)
 	}
 
-	// Create message proto
-	message := &waE2E.Message{
-		Conversation: &text,
+	// Try to parse as enhanced message content
+	var messageContent struct {
+		Type string `json:"type"`
+		Text struct {
+			Text             string   `json:"text"`
+			QuotedMessageID  *string  `json:"quoted_message_id,omitempty"`
+			MentionedNumbers []string `json:"mentioned_numbers,omitempty"`
+		} `json:",omitempty"`
+		Image struct {
+			SourceType string `json:"source_type"`
+			Source     struct {
+				Path string `json:"path,omitempty"`
+				URL  string `json:"url,omitempty"`
+				Data string `json:"data,omitempty"`
+			} `json:"source"`
+			Caption         *string `json:"caption,omitempty"`
+			QuotedMessageID *string `json:"quoted_message_id,omitempty"`
+			MimeType        *string `json:"mime_type,omitempty"`
+		} `json:",omitempty"`
+	}
+
+	// Try to parse as JSON first
+	if err := json.Unmarshal([]byte(jsonContent), &messageContent); err != nil {
+		// If JSON parsing fails, treat as plain text message
+		return w.SendMessage(jid, jsonContent)
+	}
+
+	var message *waE2E.Message
+
+	switch messageContent.Type {
+	case "Text":
+		message = &waE2E.Message{
+			Conversation: &messageContent.Text.Text,
+		}
+
+		// Handle mentions if present
+		if len(messageContent.Text.MentionedNumbers) > 0 {
+			extendedText := &waE2E.ExtendedTextMessage{
+				Text: &messageContent.Text.Text,
+			}
+
+			// Convert mentioned numbers to JIDs
+			var mentionedJIDs []string
+			for _, number := range messageContent.Text.MentionedNumbers {
+				if !strings.Contains(number, "@") {
+					number = number + "@s.whatsapp.net"
+				}
+				mentionedJIDs = append(mentionedJIDs, number)
+			}
+
+			// Add context info for mentions
+			if len(mentionedJIDs) > 0 {
+				contextInfo := &waE2E.ContextInfo{}
+				contextInfo.MentionedJID = append(contextInfo.MentionedJID, mentionedJIDs...)
+				extendedText.ContextInfo = contextInfo
+			}
+
+			message = &waE2E.Message{
+				ExtendedTextMessage: extendedText,
+			}
+		}
+
+	case "Image":
+		// Handle image messages
+		if messageContent.Image.SourceType == "base64" && messageContent.Image.Source.Data != "" {
+			// Decode base64 image data
+			imageData, err := base64.StdEncoding.DecodeString(messageContent.Image.Source.Data)
+			if err != nil {
+				return fmt.Errorf("failed to decode base64 image: %w", err)
+			}
+
+			// Upload image to WhatsApp servers
+			uploaded, err := w.client.Upload(w.ctx, imageData, whatsmeow.MediaImage)
+			if err != nil {
+				return fmt.Errorf("failed to upload image: %w", err)
+			}
+
+			// Determine MIME type
+			mimeType := "image/jpeg" // Default
+			if messageContent.Image.MimeType != nil && *messageContent.Image.MimeType != "" {
+				mimeType = *messageContent.Image.MimeType
+			} else {
+				// Try to detect from data
+				if len(imageData) >= 8 {
+					if imageData[0] == 0x89 && imageData[1] == 0x50 && imageData[2] == 0x4E && imageData[3] == 0x47 {
+						mimeType = "image/png"
+					} else if imageData[0] == 0xFF && imageData[1] == 0xD8 && imageData[2] == 0xFF {
+						mimeType = "image/jpeg"
+					} else if len(imageData) >= 12 && string(imageData[8:12]) == "WEBP" {
+						mimeType = "image/webp"
+					}
+				}
+			}
+
+			// Create image message
+			imageMsg := &waE2E.ImageMessage{
+				URL:           &uploaded.URL,
+				DirectPath:    &uploaded.DirectPath,
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      &mimeType,
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    &uploaded.FileLength,
+			}
+
+			// Add caption if provided
+			if messageContent.Image.Caption != nil && *messageContent.Image.Caption != "" {
+				imageMsg.Caption = messageContent.Image.Caption
+			}
+
+			message = &waE2E.Message{
+				ImageMessage: imageMsg,
+			}
+		} else {
+			return fmt.Errorf("unsupported image source type: %s", messageContent.Image.SourceType)
+		}
+
+	default:
+		return fmt.Errorf("unsupported message type: %s", messageContent.Type)
 	}
 
 	// Send message
 	_, err = w.client.SendMessage(w.ctx, targetJID, message)
-
 	return err
 }
 
