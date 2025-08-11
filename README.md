@@ -35,6 +35,9 @@ whatsmeow-ffi/
 - ✅ **Memory safety** with proper cleanup and resource management
 - ✅ **Multi-client support** with handle-based registry
 - ✅ **Thread-safe operations** with mutex protection
+- ✅ **Configurable logging system** with multiple levels (Off, Error, Warn, Info, Debug)
+- ✅ **Per-client and global log level control** via FFI interface
+- ✅ **WhatsApp library logging integration** with custom adapters
 
 ### Rust Client
 
@@ -48,6 +51,9 @@ whatsmeow-ffi/
 - ✅ **Beautiful examples** with terminal UI and QR code rendering
 - ✅ **Signal handling** for graceful shutdown (Ctrl+C support)
 - ✅ **Cross-platform support** (Windows/Linux/macOS)
+- ✅ **Logging control interface** with dynamic level adjustment
+- ✅ **Log suppression capabilities** for production environments
+- ✅ **Multiple convenience methods** for event handling patterns
 
 ## Quick Start
 
@@ -103,7 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Connect
     client.connect().await?;
 
-    // Handle events with beautiful output
+    // Option 1: Handle events with custom logic
     client.run_event_loop(|event| {
         match event {
             WhatsAppEvent::QRCode(code) => {
@@ -136,6 +142,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }).await?;
+
+    // Option 2: Use built-in beautiful event logging (simpler)
+    // client.run_with_default_logging().await?;
 
     Ok(())
 }
@@ -245,12 +254,84 @@ The project includes several comprehensive examples:
 - **`advanced_usage.rs`** - Manual event handling with interactive command input
 - **`simple_with_ctrl_c.rs`** - Graceful shutdown handling with signal processing
 - **`example_integration.rs`** - Integration testing and advanced patterns
+- **`logging_demo.rs`** - Comprehensive logging interface demonstration with all log levels
 
 Run any example:
 
 ```bash
 cd rust-client
 cargo run --example basic_usage
+cargo run --example logging_demo  # NEW: Test logging features
+```
+
+## Logging Control
+
+The library provides comprehensive logging control at both global and per-client levels:
+
+### Log Levels
+
+- **`Off`** - No logging output
+- **`Error`** - Only error messages
+- **`Warn`** - Warnings and errors
+- **`Info`** - Informational messages, warnings, and errors (default)
+- **`Debug`** - All messages including detailed debug information
+
+### Basic Logging Control
+
+```rust
+use whatsapp_ffi_client::{WhatsAppClient, core::entities::LogLevel};
+
+let client = WhatsAppClient::new("./whatsapp_ffi.dll", "./whatsapp.db")?;
+
+// Set log level for this specific client
+client.set_log_level(LogLevel::Debug)?;
+
+// Suppress all Go-side logging for production
+client.suppress_go_logs()?;
+
+// Set global log level (affects all clients)
+client.set_global_log_level(LogLevel::Error)?;
+
+// Get current log levels
+let client_level = client.get_log_level()?;
+let global_level = client.get_global_log_level()?;
+```
+
+### Builder Pattern with Logging
+
+```rust
+use whatsapp_ffi_client::{WhatsAppClientBuilder, core::entities::LogLevel};
+
+// Client with custom log level
+let client = WhatsAppClientBuilder::new()
+    .library_path("./libwhatsapp_ffi.so")
+    .db_path("./my_whatsapp.db")
+    .with_log_level(LogLevel::Debug)
+    .build()?;
+
+// Client with suppressed Go logging
+let quiet_client = WhatsAppClientBuilder::new()
+    .library_path("./libwhatsapp_ffi.so")
+    .db_path("./production.db")
+    .suppress_go_logs()
+    .build()?;
+```
+
+### Dynamic Log Level Changes
+
+```rust
+// Start with default logging
+let client = WhatsAppClient::new("./whatsapp_ffi.dll", "./whatsapp.db")?;
+
+// Enable debug logging for troubleshooting
+client.set_log_level(LogLevel::Debug)?;
+client.connect().await?; // Will show detailed debug output
+
+// Reduce logging for normal operation
+client.set_log_level(LogLevel::Warn)?;
+
+// Completely suppress Go logs if needed
+client.suppress_go_logs()?;
 ```
 
 ## Advanced Usage
@@ -266,7 +347,39 @@ let client = WhatsAppClientBuilder::new()
     .build()?;
 ```
 
-### Custom Event Handling
+### Event Handling Patterns
+
+The library provides multiple convenient ways to handle events:
+
+#### 1. Custom Event Loop with Ctrl+C Handling
+
+```rust
+client.run_event_loop(|event| {
+    match event {
+        WhatsAppEvent::QRCode(code) => {
+            println!("🔗 Scan QR code: {}", code);
+        }
+        WhatsAppEvent::MessageReceived(message) => {
+            println!("📨 Message from {}: {}", message.from, message.text);
+        }
+        WhatsAppEvent::ConnectionStatusChanged { status, reason } => {
+            println!("🔄 Status changed: {:?} - {:?}", status, reason);
+        }
+        WhatsAppEvent::Error { code, message } => {
+            eprintln!("❌ Error {}: {}", code, message);
+        }
+    }
+}).await?;
+```
+
+#### 2. Default Logging Event Handler
+
+```rust
+// Simple event handling with built-in beautiful output
+client.run_with_default_logging().await?;
+```
+
+#### 3. Manual Event Stream Processing
 
 ```rust
 // Spawn background task for event processing
@@ -282,11 +395,20 @@ tokio::spawn(async move {
 client.connect().await?;
 ```
 
+#### 4. Alternative Handler Method
+
+```rust
+// Alias for run_event_loop with different naming
+client.run_with_handler(|event| {
+    // Handle events
+}).await?;
+```
+
 ## Development
 
 ### Prerequisites
 
-- **Go 1.21+** with cgo support
+- **Go 1.24.2+** with cgo support
 - **Rust 1.70+** with Cargo
 - **Platform-specific tools**:
   - Linux: `gcc`, `pkg-config`
@@ -310,6 +432,7 @@ cargo run --example basic_usage
 cargo run --example advanced_usage
 cargo run --example simple_with_ctrl_c
 cargo run --example example_integration
+cargo run --example logging_demo  # Test logging features
 ```
 
 ### Testing
@@ -333,7 +456,9 @@ RUST_LOG=debug cargo run --example basic_usage
 - **Event System**: Comprehensive async event handling with JSON serialization
 - **Error Handling**: Typed errors with detailed error codes and messages
 - **Resource Management**: Proper cleanup and memory safety
-- **Examples**: Multiple working examples with different usage patterns
+- **Logging System**: Configurable logging with 5 levels (Off, Error, Warn, Info, Debug)
+- **Log Control**: Global and per-client log level management via FFI
+- **Examples**: Multiple working examples with different usage patterns including logging demo
 - **Documentation**: Complete API documentation and usage guides
 
 ### 🚧 Current Limitations
@@ -705,6 +830,12 @@ int whatsapp_is_connected(uintptr_t handle);
 // Error handling
 const char* whatsapp_get_error_message(int error_code);
 void whatsapp_free_string(char* str);
+
+// Logging control (NEW)
+int whatsapp_set_log_level(int level);
+int whatsapp_get_log_level();
+int whatsapp_set_client_log_level(uintptr_t handle, int level);
+int whatsapp_get_client_log_level(uintptr_t handle);
 ```
 
 ### Event System
@@ -730,6 +861,14 @@ Event types:
 - `ERROR_INVALID_JID` (3) - Invalid phone number/JID format
 - `ERROR_SEND_FAILED` (4) - Message sending failed
 - `ERROR_INTERNAL` (5) - Internal library error
+
+### Log Levels
+
+- `LOG_LEVEL_OFF` (0) - No logging output
+- `LOG_LEVEL_ERROR` (1) - Only error messages
+- `LOG_LEVEL_WARN` (2) - Warnings and errors
+- `LOG_LEVEL_INFO` (3) - Informational messages (default)
+- `LOG_LEVEL_DEBUG` (4) - All messages including debug information
 
 ## Security Considerations
 
@@ -800,8 +939,38 @@ Enable detailed logging:
 # Rust side logging
 RUST_LOG=debug cargo run --example basic_usage
 
-# Go side logging (if implemented)
-export WHATSAPP_DEBUG=1
+# Go side logging via FFI interface
+cargo run --example logging_demo  # Demonstrates all log levels
+
+# Test different log levels programmatically
+let client = WhatsAppClient::new("./whatsapp_ffi.dll", "./debug.db")?;
+client.set_log_level(LogLevel::Debug)?;  // Enable verbose Go logging
+client.connect().await?;  // Will show detailed debug output
+```
+
+**Logging-related troubleshooting:**
+
+```bash
+# Too much logging output?
+client.set_log_level(LogLevel::Error)?;  # Only show errors
+# or
+client.suppress_go_logs()?;  # Turn off all Go logging
+
+# Not enough logging information?
+client.set_log_level(LogLevel::Debug)?;  # Show everything
+
+# Different log levels per client
+let debug_client = WhatsAppClientBuilder::new()
+    .library_path("./whatsapp_ffi.dll")
+    .db_path("./debug.db")
+    .with_log_level(LogLevel::Debug)
+    .build()?;
+
+let production_client = WhatsAppClientBuilder::new()
+    .library_path("./whatsapp_ffi.dll")
+    .db_path("./production.db")
+    .suppress_go_logs()
+    .build()?;
 ```
 
 ### Performance Tips
