@@ -43,11 +43,56 @@ type QRCodeEvent struct {
 	Code string `json:"code"`
 }
 
+// MessageType represents different types of WhatsApp messages
+type MessageType struct {
+	Type string      `json:"type"`
+	Data interface{} `json:"data"`
+}
+
+// TextMessageData represents text message data
+type TextMessageData struct {
+	Text string `json:"text"`
+}
+
+// MediaMessageData represents media message data (for Image, Video, Sticker)
+type MediaMessageData struct {
+	Caption   *string   `json:"caption,omitempty"`
+	MediaInfo MediaInfo `json:"media_info"`
+}
+
+// AudioMessageData represents audio message data
+type AudioMessageData struct {
+	MediaInfo MediaInfo `json:"media_info"`
+	IsVoice   bool      `json:"is_voice"`
+}
+
+// DocumentMessageData represents document message data
+type DocumentMessageData struct {
+	Caption   *string   `json:"caption,omitempty"`
+	MediaInfo MediaInfo `json:"media_info"`
+	Filename  *string   `json:"filename,omitempty"`
+}
+
+// MediaInfo contains metadata about media files
+type MediaInfo struct {
+	MimeType      string  `json:"mime_type"`
+	FileSize      *uint64 `json:"file_size,omitempty"`
+	FileSha256    *string `json:"file_sha256,omitempty"`
+	FileEncSha256 *string `json:"file_enc_sha256,omitempty"`
+	MediaKey      *string `json:"media_key,omitempty"`
+	DirectPath    *string `json:"direct_path,omitempty"`
+	URL           *string `json:"url,omitempty"`
+	Thumbnail     []byte  `json:"thumbnail,omitempty"`
+	Width         *uint32 `json:"width,omitempty"`
+	Height        *uint32 `json:"height,omitempty"`
+	Duration      *uint32 `json:"duration,omitempty"`
+}
+
 type MessageEvent struct {
-	From      string `json:"from"`
-	Text      string `json:"text"`
-	Timestamp int64  `json:"timestamp"`
-	MessageID string `json:"message_id"`
+	From        string      `json:"from"`
+	MessageType MessageType `json:"message_type"`
+	Timestamp   int64       `json:"timestamp"`
+	MessageID   string      `json:"message_id"`
 }
 
 type ConnectionStatusEvent struct {

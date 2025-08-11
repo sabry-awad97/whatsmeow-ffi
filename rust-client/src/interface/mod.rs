@@ -146,7 +146,7 @@ impl WhatsAppClient {
                             info!("QR Code received: {}", code);
                         }
                         WhatsAppEvent::MessageReceived(message) => {
-                            info!("Message received from {}: {}", message.from, message.text);
+                            info!("Message received from {}: {}", message.from, message.text());
                         }
                         WhatsAppEvent::ConnectionStatusChanged { status, reason } => match status {
                             ConnectionStatus::Connected => info!("Connected to WhatsApp"),
@@ -196,7 +196,7 @@ impl WhatsAppClient {
                 WhatsAppEvent::MessageReceived(message) => {
                     println!(
                         "{}",
-                        format!("📨 Message from {}: {}", message.from, message.text)
+                        format!("📨 Message from {}: {}", message.from, message.text())
                             .bright_green()
                     );
                 }

@@ -30,12 +30,13 @@ whatsmeow-ffi/
 - ✅ **Event-driven architecture** with JSON-serialized callbacks
 - ✅ **Connection management** (connect, disconnect, cleanup)
 - ✅ **QR code generation** for WhatsApp Web login
-- ✅ **Message handling** (send/receive text messages)
-- ✅ **Comprehensive error handling** with typed error codes
+- ✅ **Comprehensive message handling** (text, image, video, audio, document, sticker)
+- ✅ **Rich media support** with detailed metadata and thumbnails
+- ✅ **Comprehensive error handling** with typed error codes and panic recovery
 - ✅ **Memory safety** with proper cleanup and resource management
 - ✅ **Multi-client support** with handle-based registry
-- ✅ **Thread-safe operations** with mutex protection
-- ✅ **Configurable logging system** with multiple levels (Off, Error, Warn, Info, Debug)
+- ✅ **Thread-safe operations** with mutex protection and callback safety
+- ✅ **Configurable logging system** with 5 levels (Off, Error, Warn, Info, Debug)
 - ✅ **Per-client and global log level control** via FFI interface
 - ✅ **WhatsApp library logging integration** with custom adapters
 
@@ -452,7 +453,7 @@ RUST_LOG=debug cargo run --example basic_usage
 - **FFI Bridge**: Complete C-compatible interface between Go and Rust
 - **WhatsApp Integration**: Full Whatsmeow library integration with session management
 - **Authentication**: QR code-based login with beautiful terminal rendering
-- **Messaging**: Send and receive text messages with proper JID handling
+- **Messaging**: Send and receive comprehensive message types (text, image, video, audio, document, sticker) with rich metadata
 - **Event System**: Comprehensive async event handling with JSON serialization
 - **Error Handling**: Typed errors with detailed error codes and messages
 - **Resource Management**: Proper cleanup and memory safety
@@ -463,7 +464,8 @@ RUST_LOG=debug cargo run --example basic_usage
 
 ### 🚧 Current Limitations
 
-- **Message Types**: Currently supports text messages only (no media/documents)
+- **Media Download**: Media messages are received with metadata but downloading actual files not yet implemented
+- **Media Upload**: Sending media messages (images, videos, documents) not yet implemented
 - **Group Management**: Group operations not yet implemented
 - **Contact Management**: Contact list operations not available
 - **Message History**: No message history retrieval functionality

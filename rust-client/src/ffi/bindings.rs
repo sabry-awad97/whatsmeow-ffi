@@ -222,11 +222,11 @@ unsafe extern "C" fn event_callback(
                 Ok(msg_event) => {
                     let message = crate::core::entities::Message {
                         from: msg_event.from,
-                        text: msg_event.text,
+                        message_type: msg_event.message_type,
                         timestamp: msg_event.timestamp,
                         message_id: msg_event.message_id,
                     };
-                    WhatsAppEvent::MessageReceived(message)
+                    WhatsAppEvent::MessageReceived(Box::new(message))
                 }
                 Err(_) => return,
             }

@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Scan this with your WhatsApp mobile app\n");
             }
             WhatsAppEvent::MessageReceived(message) => {
-                println!("\n📨 Message from {}: {}", message.from, message.text);
+                println!("\n📨 Message from {}: {}", message.from, message.text());
                 println!("Timestamp: {}", message.timestamp);
                 println!("Message ID: {}\n", message.message_id);
             }

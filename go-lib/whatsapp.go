@@ -167,31 +167,182 @@ func (w *WhatsAppClient) setupEventHandlers() {
 	})
 }
 
-// handleMessage processes incoming messages
+// handleMessage processes incoming messages with comprehensive media support
 func (w *WhatsAppClient) handleMessage(evt *events.Message) {
 	if evt.Message == nil {
 		return
 	}
 
-	var text string
-	if evt.Message.GetConversation() != "" {
-		text = evt.Message.GetConversation()
-	} else if evt.Message.GetExtendedTextMessage() != nil {
-		text = evt.Message.GetExtendedTextMessage().GetText()
-	}
+	var messageType MessageType
 
-	if text == "" {
-		return // Skip non-text messages for now
+	// Handle different message types
+	if conversation := evt.Message.GetConversation(); conversation != "" {
+		// Simple text message
+		messageType = MessageType{
+			Type: "Text",
+			Data: TextMessageData{
+				Text: conversation,
+			},
+		}
+	} else if extText := evt.Message.GetExtendedTextMessage(); extText != nil {
+		// Extended text message
+		messageType = MessageType{
+			Type: "Text",
+			Data: TextMessageData{
+				Text: extText.GetText(),
+			},
+		}
+	} else if imageMsg := evt.Message.GetImageMessage(); imageMsg != nil {
+		// Image message
+		mediaInfo := w.extractMediaInfo(imageMsg.GetURL(), imageMsg.GetMimetype(), imageMsg.GetDirectPath(),
+			imageMsg.GetFileLength(), imageMsg.GetFileSHA256(), imageMsg.GetFileEncSHA256(),
+			imageMsg.GetMediaKey(), imageMsg.GetJPEGThumbnail(),
+			imageMsg.Width, imageMsg.Height, nil)
+
+		messageType = MessageType{
+			Type: "Image",
+			Data: MediaMessageData{
+				Caption:   stringPtr(imageMsg.GetCaption()),
+				MediaInfo: mediaInfo,
+			},
+		}
+	} else if videoMsg := evt.Message.GetVideoMessage(); videoMsg != nil {
+		// Video message
+		mediaInfo := w.extractMediaInfo(videoMsg.GetURL(), videoMsg.GetMimetype(), videoMsg.GetDirectPath(),
+			videoMsg.GetFileLength(), videoMsg.GetFileSHA256(), videoMsg.GetFileEncSHA256(),
+			videoMsg.GetMediaKey(), videoMsg.GetJPEGThumbnail(),
+			videoMsg.Width, videoMsg.Height, videoMsg.Seconds)
+
+		messageType = MessageType{
+			Type: "Video",
+			Data: MediaMessageData{
+				Caption:   stringPtr(videoMsg.GetCaption()),
+				MediaInfo: mediaInfo,
+			},
+		}
+	} else if audioMsg := evt.Message.GetAudioMessage(); audioMsg != nil {
+		// Audio message
+		mediaInfo := w.extractMediaInfo(audioMsg.GetURL(), audioMsg.GetMimetype(), audioMsg.GetDirectPath(),
+			audioMsg.GetFileLength(), audioMsg.GetFileSHA256(), audioMsg.GetFileEncSHA256(),
+			audioMsg.GetMediaKey(), nil,
+			nil, nil, audioMsg.Seconds)
+
+		messageType = MessageType{
+			Type: "Audio",
+			Data: AudioMessageData{
+				MediaInfo: mediaInfo,
+				IsVoice:   audioMsg.GetPTT(), // Push-to-talk indicates voice message
+			},
+		}
+	} else if docMsg := evt.Message.GetDocumentMessage(); docMsg != nil {
+		// Document message
+		mediaInfo := w.extractMediaInfo(docMsg.GetURL(), docMsg.GetMimetype(), docMsg.GetDirectPath(),
+			docMsg.GetFileLength(), docMsg.GetFileSHA256(), docMsg.GetFileEncSHA256(),
+			docMsg.GetMediaKey(), docMsg.GetJPEGThumbnail(),
+			nil, nil, nil)
+
+		messageType = MessageType{
+			Type: "Document",
+			Data: DocumentMessageData{
+				Caption:   stringPtr(docMsg.GetCaption()),
+				MediaInfo: mediaInfo,
+				Filename:  stringPtr(docMsg.GetFileName()),
+			},
+		}
+	} else if stickerMsg := evt.Message.GetStickerMessage(); stickerMsg != nil {
+		// Sticker message
+		mediaInfo := w.extractMediaInfo(stickerMsg.GetURL(), stickerMsg.GetMimetype(), stickerMsg.GetDirectPath(),
+			stickerMsg.GetFileLength(), stickerMsg.GetFileSHA256(), stickerMsg.GetFileEncSHA256(),
+			stickerMsg.GetMediaKey(), nil,
+			stickerMsg.Width, stickerMsg.Height, nil)
+
+		messageType = MessageType{
+			Type: "Sticker",
+			Data: MediaMessageData{
+				Caption:   nil, // Stickers don't have captions
+				MediaInfo: mediaInfo,
+			},
+		}
+	} else {
+		// Unknown message type, treat as text with placeholder
+		messageType = MessageType{
+			Type: "Text",
+			Data: TextMessageData{
+				Text: "[Unsupported message type]",
+			},
+		}
 	}
 
 	messageEvent := MessageEvent{
-		From:      evt.Info.Sender.String(),
-		Text:      text,
-		Timestamp: evt.Info.Timestamp.Unix(),
-		MessageID: evt.Info.ID,
+		From:        evt.Info.Sender.String(),
+		MessageType: messageType,
+		Timestamp:   evt.Info.Timestamp.Unix(),
+		MessageID:   evt.Info.ID,
 	}
 
 	w.safeSendEvent(EventMessageReceived, messageEvent)
+}
+
+// extractMediaInfo creates MediaInfo from whatsmeow message fields
+func (w *WhatsAppClient) extractMediaInfo(url, mimeType, directPath string, fileLength uint64,
+	fileSha256, fileEncSha256, mediaKey, thumbnail []byte,
+	width, height, duration *uint32) MediaInfo {
+
+	var mediaInfo MediaInfo
+	mediaInfo.MimeType = mimeType
+
+	if fileLength > 0 {
+		mediaInfo.FileSize = &fileLength
+	}
+
+	if len(fileSha256) > 0 {
+		sha256Str := fmt.Sprintf("%x", fileSha256)
+		mediaInfo.FileSha256 = &sha256Str
+	}
+
+	if len(fileEncSha256) > 0 {
+		encSha256Str := fmt.Sprintf("%x", fileEncSha256)
+		mediaInfo.FileEncSha256 = &encSha256Str
+	}
+
+	if len(mediaKey) > 0 {
+		mediaKeyStr := fmt.Sprintf("%x", mediaKey)
+		mediaInfo.MediaKey = &mediaKeyStr
+	}
+
+	if directPath != "" {
+		mediaInfo.DirectPath = &directPath
+	}
+
+	if url != "" {
+		mediaInfo.URL = &url
+	}
+
+	if len(thumbnail) > 0 {
+		mediaInfo.Thumbnail = thumbnail
+	}
+
+	if width != nil {
+		mediaInfo.Width = width
+	}
+
+	if height != nil {
+		mediaInfo.Height = height
+	}
+
+	if duration != nil {
+		mediaInfo.Duration = duration
+	}
+
+	return mediaInfo
+}
+
+// stringPtr returns a pointer to a string if it's not empty, nil otherwise
+func stringPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // handleQRCode processes QR code events

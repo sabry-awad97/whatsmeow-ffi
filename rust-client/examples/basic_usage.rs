@@ -206,7 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!(
                         "    {} {}",
                         "💬 Message:".bright_yellow().bold(),
-                        message.text.bright_green()
+                        message.text().bright_green()
                     );
                     println!(
                         "    {} {}",

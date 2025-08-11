@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             WhatsAppEvent::MessageReceived(message) => {
                 println!("\n📨 NEW MESSAGE");
                 println!("From: {}", message.from);
-                println!("Text: {}", message.text);
+                println!("Text: {}", message.text());
                 println!(
                     "Time: {}",
                     chrono::DateTime::from_timestamp(message.timestamp, 0)
@@ -136,7 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("ID: {}\n", message.message_id);
 
                 // Auto-reply example (be careful with this in production!)
-                if message.text.to_lowercase().contains("ping") {
+                if message.text().to_lowercase().contains("ping") {
                     println!("🤖 Auto-replying with 'pong'...");
                     // In a real implementation:
                     // if let Err(e) = client.send_message(&message.from, "pong").await {
