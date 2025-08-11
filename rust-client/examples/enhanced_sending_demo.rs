@@ -1,7 +1,7 @@
 use colored::Colorize;
 use tracing::Level;
 use whatsapp_ffi_client::{
-    core::entities::{ImageSource, LogLevel, MessageContent},
+    core::entities::{LogLevel, MediaSource, MessageContent},
     ConnectionStatus, WhatsAppClientBuilder, WhatsAppEvent,
 };
 
@@ -193,7 +193,7 @@ fn demo_message_types() {
         0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR chunk
     ];
 
-    if let Ok(image_source) = ImageSource::from_bytes(&sample_png_data) {
+    if let Ok(image_source) = MediaSource::from_bytes(&sample_png_data) {
         let image_message = MessageContent::Image {
             source: image_source,
             caption: Some("Sample PNG image with auto-detected MIME type".to_string()),

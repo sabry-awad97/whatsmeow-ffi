@@ -502,6 +502,51 @@ func (w *WhatsAppClient) SendMessage(jid, jsonContent string) error {
 			QuotedMessageID *string `json:"quoted_message_id,omitempty"`
 			MimeType        *string `json:"mime_type,omitempty"`
 		} `json:",omitempty"`
+		Video struct {
+			SourceType string `json:"source_type"`
+			Source     struct {
+				Path string `json:"path,omitempty"`
+				URL  string `json:"url,omitempty"`
+				Data string `json:"data,omitempty"`
+			} `json:"source"`
+			Caption         *string `json:"caption,omitempty"`
+			QuotedMessageID *string `json:"quoted_message_id,omitempty"`
+			MimeType        *string `json:"mime_type,omitempty"`
+			Duration        *uint32 `json:"duration,omitempty"`
+		} `json:",omitempty"`
+		Audio struct {
+			SourceType string `json:"source_type"`
+			Source     struct {
+				Path string `json:"path,omitempty"`
+				URL  string `json:"url,omitempty"`
+				Data string `json:"data,omitempty"`
+			} `json:"source"`
+			QuotedMessageID *string `json:"quoted_message_id,omitempty"`
+			MimeType        *string `json:"mime_type,omitempty"`
+			Duration        *uint32 `json:"duration,omitempty"`
+			IsVoice         bool    `json:"is_voice"`
+		} `json:",omitempty"`
+		Document struct {
+			SourceType string `json:"source_type"`
+			Source     struct {
+				Path string `json:"path,omitempty"`
+				URL  string `json:"url,omitempty"`
+				Data string `json:"data,omitempty"`
+			} `json:"source"`
+			Caption         *string `json:"caption,omitempty"`
+			QuotedMessageID *string `json:"quoted_message_id,omitempty"`
+			MimeType        *string `json:"mime_type,omitempty"`
+			Filename        *string `json:"filename,omitempty"`
+		} `json:",omitempty"`
+		Sticker struct {
+			SourceType string `json:"source_type"`
+			Source     struct {
+				Path string `json:"path,omitempty"`
+				URL  string `json:"url,omitempty"`
+				Data string `json:"data,omitempty"`
+			} `json:"source"`
+			MimeType *string `json:"mime_type,omitempty"`
+		} `json:",omitempty"`
 	}
 
 	// Try to parse as JSON first
@@ -598,6 +643,188 @@ func (w *WhatsAppClient) SendMessage(jid, jsonContent string) error {
 			}
 		} else {
 			return fmt.Errorf("unsupported image source type: %s", messageContent.Image.SourceType)
+		}
+
+	case "Video":
+		// Handle video messages
+		if messageContent.Video.SourceType == "base64" && messageContent.Video.Source.Data != "" {
+			// Decode base64 video data
+			videoData, err := base64.StdEncoding.DecodeString(messageContent.Video.Source.Data)
+			if err != nil {
+				return fmt.Errorf("failed to decode base64 video: %w", err)
+			}
+
+			// Upload video to WhatsApp servers
+			uploaded, err := w.client.Upload(w.ctx, videoData, whatsmeow.MediaVideo)
+			if err != nil {
+				return fmt.Errorf("failed to upload video: %w", err)
+			}
+
+			// Determine MIME type
+			mimeType := "video/mp4" // Default
+			if messageContent.Video.MimeType != nil && *messageContent.Video.MimeType != "" {
+				mimeType = *messageContent.Video.MimeType
+			}
+
+			// Create video message
+			videoMsg := &waE2E.VideoMessage{
+				URL:           &uploaded.URL,
+				DirectPath:    &uploaded.DirectPath,
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      &mimeType,
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    &uploaded.FileLength,
+			}
+
+			// Add caption if provided
+			if messageContent.Video.Caption != nil && *messageContent.Video.Caption != "" {
+				videoMsg.Caption = messageContent.Video.Caption
+			}
+
+			// Add duration if provided
+			if messageContent.Video.Duration != nil {
+				videoMsg.Seconds = messageContent.Video.Duration
+			}
+
+			message = &waE2E.Message{
+				VideoMessage: videoMsg,
+			}
+		} else {
+			return fmt.Errorf("unsupported video source type: %s", messageContent.Video.SourceType)
+		}
+
+	case "Audio":
+		// Handle audio messages
+		if messageContent.Audio.SourceType == "base64" && messageContent.Audio.Source.Data != "" {
+			// Decode base64 audio data
+			audioData, err := base64.StdEncoding.DecodeString(messageContent.Audio.Source.Data)
+			if err != nil {
+				return fmt.Errorf("failed to decode base64 audio: %w", err)
+			}
+
+			// Upload audio to WhatsApp servers
+			uploaded, err := w.client.Upload(w.ctx, audioData, whatsmeow.MediaAudio)
+			if err != nil {
+				return fmt.Errorf("failed to upload audio: %w", err)
+			}
+
+			// Determine MIME type
+			mimeType := "audio/mpeg" // Default
+			if messageContent.Audio.MimeType != nil && *messageContent.Audio.MimeType != "" {
+				mimeType = *messageContent.Audio.MimeType
+			}
+
+			// Create audio message
+			audioMsg := &waE2E.AudioMessage{
+				URL:           &uploaded.URL,
+				DirectPath:    &uploaded.DirectPath,
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      &mimeType,
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    &uploaded.FileLength,
+				PTT:           &messageContent.Audio.IsVoice, // Push-to-talk for voice messages
+			}
+
+			// Add duration if provided
+			if messageContent.Audio.Duration != nil {
+				audioMsg.Seconds = messageContent.Audio.Duration
+			}
+
+			message = &waE2E.Message{
+				AudioMessage: audioMsg,
+			}
+		} else {
+			return fmt.Errorf("unsupported audio source type: %s", messageContent.Audio.SourceType)
+		}
+
+	case "Document":
+		// Handle document messages
+		if messageContent.Document.SourceType == "base64" && messageContent.Document.Source.Data != "" {
+			// Decode base64 document data
+			docData, err := base64.StdEncoding.DecodeString(messageContent.Document.Source.Data)
+			if err != nil {
+				return fmt.Errorf("failed to decode base64 document: %w", err)
+			}
+
+			// Upload document to WhatsApp servers
+			uploaded, err := w.client.Upload(w.ctx, docData, whatsmeow.MediaDocument)
+			if err != nil {
+				return fmt.Errorf("failed to upload document: %w", err)
+			}
+
+			// Determine MIME type
+			mimeType := "application/octet-stream" // Default
+			if messageContent.Document.MimeType != nil && *messageContent.Document.MimeType != "" {
+				mimeType = *messageContent.Document.MimeType
+			}
+
+			// Create document message
+			docMsg := &waE2E.DocumentMessage{
+				URL:           &uploaded.URL,
+				DirectPath:    &uploaded.DirectPath,
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      &mimeType,
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    &uploaded.FileLength,
+			}
+
+			// Add filename if provided
+			if messageContent.Document.Filename != nil && *messageContent.Document.Filename != "" {
+				docMsg.FileName = messageContent.Document.Filename
+			}
+
+			// Add caption if provided
+			if messageContent.Document.Caption != nil && *messageContent.Document.Caption != "" {
+				docMsg.Caption = messageContent.Document.Caption
+			}
+
+			message = &waE2E.Message{
+				DocumentMessage: docMsg,
+			}
+		} else {
+			return fmt.Errorf("unsupported document source type: %s", messageContent.Document.SourceType)
+		}
+
+	case "Sticker":
+		// Handle sticker messages
+		if messageContent.Sticker.SourceType == "base64" && messageContent.Sticker.Source.Data != "" {
+			// Decode base64 sticker data
+			stickerData, err := base64.StdEncoding.DecodeString(messageContent.Sticker.Source.Data)
+			if err != nil {
+				return fmt.Errorf("failed to decode base64 sticker: %w", err)
+			}
+
+			// Upload sticker to WhatsApp servers
+			uploaded, err := w.client.Upload(w.ctx, stickerData, whatsmeow.MediaImage) // Stickers use image media type
+			if err != nil {
+				return fmt.Errorf("failed to upload sticker: %w", err)
+			}
+
+			// Determine MIME type
+			mimeType := "image/webp" // Default for stickers
+			if messageContent.Sticker.MimeType != nil && *messageContent.Sticker.MimeType != "" {
+				mimeType = *messageContent.Sticker.MimeType
+			}
+
+			// Create sticker message
+			stickerMsg := &waE2E.StickerMessage{
+				URL:           &uploaded.URL,
+				DirectPath:    &uploaded.DirectPath,
+				MediaKey:      uploaded.MediaKey,
+				Mimetype:      &mimeType,
+				FileEncSHA256: uploaded.FileEncSHA256,
+				FileSHA256:    uploaded.FileSHA256,
+				FileLength:    &uploaded.FileLength,
+			}
+
+			message = &waE2E.Message{
+				StickerMessage: stickerMsg,
+			}
+		} else {
+			return fmt.Errorf("unsupported sticker source type: %s", messageContent.Sticker.SourceType)
 		}
 
 	default:

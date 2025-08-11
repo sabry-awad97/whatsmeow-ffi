@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use mime_guess::MimeGuess;
 use serde::{Deserialize, Serialize};
 
 /// Represents logging levels for the WhatsApp FFI library
@@ -206,11 +207,11 @@ pub struct ErrorEvent {
 }
 
 // Enhanced message sending structures
-const MAX_IMAGE_SIZE: usize = 16 * 1024 * 1024; // 16MB limit
+const MAX_MEDIA_SIZE: usize = 64 * 1024 * 1024; // 64MB limit for all media types
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "source_type", content = "source")]
-pub enum ImageSource {
+pub enum MediaSource {
     #[serde(rename = "local_path")]
     LocalPath { path: String },
     #[serde(rename = "remote_url")]
@@ -219,28 +220,18 @@ pub enum ImageSource {
     Base64 { data: String },
 }
 
-impl ImageSource {
-    fn validate_size(data: &[u8]) -> Result<(), String> {
-        if data.len() > MAX_IMAGE_SIZE {
-            return Err(format!(
-                "Image size {} exceeds maximum allowed size of {}",
-                data.len(),
-                MAX_IMAGE_SIZE
-            ));
-        }
-        Ok(())
-    }
-
+impl MediaSource {
+    /// Create MediaSource from file path
     pub fn from_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
         let path = path.as_ref();
-        tracing::debug!(path = %path.display(), "Reading image from file");
+        tracing::debug!(path = %path.display(), "Reading media from file");
 
         match std::fs::read(path) {
             Ok(data) => Self::from_bytes(&data).map_err(|e| {
                 tracing::error!(
                     error = %e,
                     path = %path.display(),
-                    "Failed to encode image bytes"
+                    "Failed to encode media bytes"
                 );
                 std::io::Error::new(std::io::ErrorKind::InvalidData, e)
             }),
@@ -248,26 +239,66 @@ impl ImageSource {
                 tracing::error!(
                     error = %e,
                     path = %path.display(),
-                    "Failed to read image file"
+                    "Failed to read media file"
                 );
                 Err(e)
             }
         }
     }
 
+    /// Create MediaSource from bytes
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
-        Self::validate_size(data)?;
+        Self::validate_size_bytes(data, MAX_MEDIA_SIZE)?;
         let encoded = BASE64.encode(data);
         tracing::debug!(
             original_size = data.len(),
             encoded_size = encoded.len(),
-            "Encoded image bytes to base64"
+            "Encoded media bytes to base64"
         );
         Ok(Self::Base64 { data: encoded })
     }
 
-    /// Detect MIME type from image data
-    pub fn detect_mime_type(data: &[u8]) -> String {
+    /// Validate file size for media bytes
+    fn validate_size_bytes(data: &[u8], max_size: usize) -> Result<(), String> {
+        if data.len() > max_size {
+            return Err(format!(
+                "Media size {} exceeds maximum allowed size of {}",
+                data.len(),
+                max_size
+            ));
+        }
+        Ok(())
+    }
+
+    /// Detect MIME type using mime_guess and file signatures
+    pub fn detect_mime_type(&self) -> String {
+        match self {
+            MediaSource::LocalPath { path } => {
+                // Use mime_guess for accurate detection from file extension
+                MimeGuess::from_path(path)
+                    .first()
+                    .map(|mime| mime.to_string())
+                    .unwrap_or_else(|| "application/octet-stream".to_string())
+            }
+            MediaSource::Base64 { data } => {
+                // Decode and detect from file signature
+                match BASE64.decode(data) {
+                    Ok(decoded) => Self::detect_mime_from_signature(&decoded),
+                    Err(_) => "application/octet-stream".to_string(),
+                }
+            }
+            MediaSource::RemoteUrl { url } => {
+                // Try to guess from URL extension
+                MimeGuess::from_path(url)
+                    .first()
+                    .map(|mime| mime.to_string())
+                    .unwrap_or_else(|| "application/octet-stream".to_string())
+            }
+        }
+    }
+
+    /// Detect MIME type from file signature (magic bytes)
+    fn detect_mime_from_signature(data: &[u8]) -> String {
         if data.len() >= 8 {
             // PNG signature
             if data.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -288,21 +319,68 @@ impl ImageSource {
             if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
                 return "image/gif".to_string();
             }
+            // PDF signature
+            if data.starts_with(b"%PDF") {
+                return "application/pdf".to_string();
+            }
+            // ZIP signature (also used by DOCX, XLSX, etc.)
+            if data.starts_with(&[0x50, 0x4B, 0x03, 0x04])
+                || data.starts_with(&[0x50, 0x4B, 0x05, 0x06])
+            {
+                return "application/zip".to_string();
+            }
+            // MP4 signature
+            if data.len() >= 12 && data[4..8] == [0x66, 0x74, 0x79, 0x70] {
+                return "video/mp4".to_string();
+            }
+            // OGG signature (used for audio/video)
+            if data.starts_with(b"OggS") {
+                return "audio/ogg".to_string();
+            }
+            // MP3 signature
+            if data.starts_with(&[0xFF, 0xFB])
+                || data.starts_with(&[0xFF, 0xF3])
+                || data.starts_with(&[0xFF, 0xF2])
+            {
+                return "audio/mpeg".to_string();
+            }
+            // WAV signature
+            if data.starts_with(b"RIFF") && data.len() >= 12 && data[8..12] == *b"WAVE" {
+                return "audio/wav".to_string();
+            }
         }
         "application/octet-stream".to_string() // Default fallback
     }
 
-    /// Detect MIME type from file extension
-    pub fn detect_mime_type_from_path(path: &std::path::Path) -> String {
-        match path.extension().and_then(|ext| ext.to_str()) {
-            Some("png") => "image/png".to_string(),
-            Some("jpg") | Some("jpeg") => "image/jpeg".to_string(),
-            Some("webp") => "image/webp".to_string(),
-            Some("gif") => "image/gif".to_string(),
-            Some("bmp") => "image/bmp".to_string(),
-            Some("tiff") | Some("tif") => "image/tiff".to_string(),
-            _ => "application/octet-stream".to_string(),
+    /// Validate file size for media
+    pub fn validate_size(&self, max_size: usize) -> Result<(), String> {
+        match self {
+            MediaSource::LocalPath { path } => match std::fs::metadata(path) {
+                Ok(metadata) => {
+                    if metadata.len() as usize > max_size {
+                        return Err(format!(
+                            "File size {} exceeds maximum allowed size of {}",
+                            metadata.len(),
+                            max_size
+                        ));
+                    }
+                }
+                Err(e) => return Err(format!("Failed to read file metadata: {}", e)),
+            },
+            MediaSource::Base64 { data } => {
+                let decoded_size = (data.len() * 3) / 4; // Approximate decoded size
+                if decoded_size > max_size {
+                    return Err(format!(
+                        "Decoded data size {} exceeds maximum allowed size of {}",
+                        decoded_size, max_size
+                    ));
+                }
+            }
+            MediaSource::RemoteUrl { .. } => {
+                // Cannot validate remote URL size without downloading
+            }
         }
+        Ok(())
     }
 }
 
@@ -318,9 +396,42 @@ pub enum MessageContent {
     #[serde(rename = "Image")]
     Image {
         #[serde(flatten)]
-        source: ImageSource,
+        source: MediaSource,
         caption: Option<String>,
         quoted_message_id: Option<String>,
+        mime_type: Option<String>,
+    },
+    #[serde(rename = "Video")]
+    Video {
+        #[serde(flatten)]
+        source: MediaSource,
+        caption: Option<String>,
+        quoted_message_id: Option<String>,
+        mime_type: Option<String>,
+        duration: Option<u32>, // Duration in seconds
+    },
+    #[serde(rename = "Audio")]
+    Audio {
+        #[serde(flatten)]
+        source: MediaSource,
+        quoted_message_id: Option<String>,
+        mime_type: Option<String>,
+        duration: Option<u32>, // Duration in seconds
+        is_voice: bool,        // True for voice messages, false for music
+    },
+    #[serde(rename = "Document")]
+    Document {
+        #[serde(flatten)]
+        source: MediaSource,
+        caption: Option<String>,
+        quoted_message_id: Option<String>,
+        mime_type: Option<String>,
+        filename: Option<String>,
+    },
+    #[serde(rename = "Sticker")]
+    Sticker {
+        #[serde(flatten)]
+        source: MediaSource,
         mime_type: Option<String>,
     },
 }
@@ -333,6 +444,10 @@ impl MessageContent {
                     message_type = match self {
                         MessageContent::Text { .. } => "text",
                         MessageContent::Image { .. } => "image",
+                        MessageContent::Video { .. } => "video",
+                        MessageContent::Audio { .. } => "audio",
+                        MessageContent::Document { .. } => "document",
+                        MessageContent::Sticker { .. } => "sticker",
                     },
                     json_length = json.len(),
                     "Serialized message content"

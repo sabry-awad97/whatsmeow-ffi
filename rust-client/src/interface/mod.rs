@@ -1,4 +1,3 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::sync::Arc;
 
 use colored::Colorize;
@@ -8,7 +7,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     core::{
-        entities::{ConnectionStatus, ImageSource, LogLevel, MessageContent, WhatsAppEvent},
+        entities::{ConnectionStatus, LogLevel, MediaSource, MessageContent, WhatsAppEvent},
         errors::{Result, WhatsAppError},
         ports::WhatsAppClientPort,
     },
@@ -92,23 +91,11 @@ impl WhatsAppClient {
     pub async fn send_image(
         &self,
         phone_number: &str,
-        source: ImageSource,
+        source: MediaSource,
         caption: Option<String>,
     ) -> Result<()> {
-        // Auto-detect MIME type based on source
-        let mime_type = match &source {
-            ImageSource::LocalPath { path } => Some(ImageSource::detect_mime_type_from_path(
-                std::path::Path::new(path),
-            )),
-            ImageSource::Base64 { data } => {
-                // Decode base64 to detect MIME type from actual data
-                match BASE64.decode(data) {
-                    Ok(decoded) => Some(ImageSource::detect_mime_type(&decoded)),
-                    Err(_) => Some("application/octet-stream".to_string()),
-                }
-            }
-            ImageSource::RemoteUrl { .. } => None, // Cannot detect from URL
-        };
+        // Auto-detect MIME type using enhanced detection
+        let mime_type = Some(source.detect_mime_type());
 
         let content = MessageContent::Image {
             source,
@@ -126,9 +113,173 @@ impl WhatsAppClient {
         file_path: &str,
         caption: Option<String>,
     ) -> Result<()> {
-        let source = ImageSource::from_file(file_path)
+        let source = MediaSource::from_file(file_path)
             .map_err(|e| WhatsAppError::Internal(format!("Failed to read image file: {}", e)))?;
         self.send_image(phone_number, source, caption).await
+    }
+
+    /// Send a video message with optional caption
+    pub async fn send_video(
+        &self,
+        phone_number: &str,
+        source: MediaSource,
+        caption: Option<String>,
+        duration: Option<u32>,
+    ) -> Result<()> {
+        // Auto-detect MIME type for video
+        let mime_type = Some(match &source {
+            MediaSource::LocalPath { path } => {
+                match std::path::Path::new(path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                {
+                    Some("mp4") => "video/mp4".to_string(),
+                    Some("avi") => "video/x-msvideo".to_string(),
+                    Some("mov") => "video/quicktime".to_string(),
+                    Some("mkv") => "video/x-matroska".to_string(),
+                    Some("webm") => "video/webm".to_string(),
+                    _ => "video/mp4".to_string(), // Default
+                }
+            }
+            _ => "video/mp4".to_string(), // Default for other sources
+        });
+
+        let content = MessageContent::Video {
+            source,
+            caption,
+            quoted_message_id: None,
+            mime_type,
+            duration,
+        };
+        self.send_message_content(phone_number, &content).await
+    }
+
+    /// Send an audio message (music or voice)
+    pub async fn send_audio(
+        &self,
+        phone_number: &str,
+        source: MediaSource,
+        duration: Option<u32>,
+        is_voice: bool,
+    ) -> Result<()> {
+        // Auto-detect MIME type for audio
+        let mime_type = Some(match &source {
+            MediaSource::LocalPath { path } => {
+                match std::path::Path::new(path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                {
+                    Some("mp3") => "audio/mpeg".to_string(),
+                    Some("aac") => "audio/aac".to_string(),
+                    Some("ogg") => "audio/ogg".to_string(),
+                    Some("wav") => "audio/wav".to_string(),
+                    Some("m4a") => "audio/mp4".to_string(),
+                    Some("opus") if is_voice => "audio/ogg; codecs=opus".to_string(),
+                    _ => {
+                        if is_voice {
+                            "audio/ogg; codecs=opus".to_string()
+                        } else {
+                            "audio/mpeg".to_string()
+                        }
+                    }
+                }
+            }
+            _ => {
+                if is_voice {
+                    "audio/ogg; codecs=opus".to_string()
+                } else {
+                    "audio/mpeg".to_string()
+                }
+            }
+        });
+
+        let content = MessageContent::Audio {
+            source,
+            quoted_message_id: None,
+            mime_type,
+            duration,
+            is_voice,
+        };
+        self.send_message_content(phone_number, &content).await
+    }
+
+    /// Send a voice message (convenience method)
+    pub async fn send_voice(
+        &self,
+        phone_number: &str,
+        source: MediaSource,
+        duration: Option<u32>,
+    ) -> Result<()> {
+        self.send_audio(phone_number, source, duration, true).await
+    }
+
+    /// Send a document message
+    pub async fn send_document(
+        &self,
+        phone_number: &str,
+        source: MediaSource,
+        filename: Option<String>,
+        caption: Option<String>,
+    ) -> Result<()> {
+        // Auto-detect MIME type for documents
+        let mime_type = Some(match &source {
+            MediaSource::LocalPath { path } => {
+                match std::path::Path::new(path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                {
+                    Some("pdf") => "application/pdf".to_string(),
+                    Some("doc") => "application/msword".to_string(),
+                    Some("docx") => {
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            .to_string()
+                    }
+                    Some("txt") => "text/plain".to_string(),
+                    Some("xlsx") => {
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            .to_string()
+                    }
+                    Some("pptx") => {
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                            .to_string()
+                    }
+                    Some("zip") => "application/zip".to_string(),
+                    Some("rar") => "application/vnd.rar".to_string(),
+                    _ => "application/octet-stream".to_string(),
+                }
+            }
+            _ => "application/octet-stream".to_string(),
+        });
+
+        let content = MessageContent::Document {
+            source,
+            caption,
+            quoted_message_id: None,
+            mime_type,
+            filename,
+        };
+        self.send_message_content(phone_number, &content).await
+    }
+
+    /// Send a sticker message
+    pub async fn send_sticker(&self, phone_number: &str, source: MediaSource) -> Result<()> {
+        // Stickers are typically WebP format
+        let mime_type = Some(match &source {
+            MediaSource::LocalPath { path } => {
+                match std::path::Path::new(path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                {
+                    Some("webp") => "image/webp".to_string(),
+                    Some("png") => "image/png".to_string(),
+                    _ => "image/webp".to_string(), // Default for stickers
+                }
+            }
+            _ => "image/webp".to_string(),
+        });
+
+        let content = MessageContent::Sticker { source, mime_type };
+        self.send_message_content(phone_number, &content).await
     }
 
     /// Send an image from bytes
@@ -138,7 +289,7 @@ impl WhatsAppClient {
         image_data: &[u8],
         caption: Option<String>,
     ) -> Result<()> {
-        let source = ImageSource::from_bytes(image_data)
+        let source = MediaSource::from_bytes(image_data)
             .map_err(|e| WhatsAppError::Internal(format!("Failed to encode image: {}", e)))?;
         self.send_image(phone_number, source, caption).await
     }
