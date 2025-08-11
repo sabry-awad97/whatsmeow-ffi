@@ -1,0 +1,5 @@
+*.h
+!cdefs.h
+whatsapp_ffi.dll
+libwhatsapp_ffi.so
+libwhatsapp_ffi.dylib
