@@ -48,26 +48,6 @@ impl WhatsAppAdapter {
         })
     }
 
-    /// Create a new WhatsApp adapter with legacy event processing (for compatibility)
-    pub fn new_legacy(library_path: &str, db_path: &str) -> Result<Self> {
-        let ffi = Arc::new(FfiBindings::load(library_path)?);
-
-        // Create event channel
-        let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        let event_sender = Arc::new(event_sender);
-
-        // Create client with legacy callback
-        let handle = ffi.create_client_with_callback_legacy(db_path, event_sender)?;
-
-        Ok(Self {
-            ffi,
-            handle,
-            event_receiver: Some(event_receiver),
-            destroyed: std::sync::atomic::AtomicBool::new(false),
-            _background_processor: None,
-        })
-    }
-
     /// Get the client handle
     pub fn handle(&self) -> usize {
         self.handle
