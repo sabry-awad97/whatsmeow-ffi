@@ -310,9 +310,9 @@ impl WhatsAppClient {
     where
         F: FnMut(WhatsAppEvent) + Send + 'static,
     {
-        let mut event_receiver = self
-            .event_stream()
-            .ok_or_else(|| WhatsAppError::ChannelError("Event stream already taken".to_string()))?;
+        let mut event_receiver = self.event_stream().ok_or_else(|| {
+            WhatsAppError::channel_error("event_stream", "Event stream already taken")
+        })?;
 
         info!("Starting event loop...");
         info!("Press Ctrl+C to gracefully shutdown");

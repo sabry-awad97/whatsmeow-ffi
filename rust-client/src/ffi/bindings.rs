@@ -46,24 +46,44 @@ impl FfiBindings {
             let library = Library::new(library_path)?;
 
             // Load all function symbols and convert to function pointers safely
-            let create_client: Symbol<'_, _> =
-                library.get::<CreateClientFn>(b"whatsapp_create_client")?;
-            let connect = library.get::<ConnectFn>(b"whatsapp_connect")?;
-            let disconnect = library.get::<DisconnectFn>(b"whatsapp_disconnect")?;
-            let send_message = library.get::<SendMessageFn>(b"whatsapp_send_message")?;
-            let is_connected = library.get::<IsConnectedFn>(b"whatsapp_is_connected")?;
-            let destroy_client = library.get::<DestroyClientFn>(b"whatsapp_destroy_client")?;
-            let get_error_message =
-                library.get::<GetErrorMessageFn>(b"whatsapp_get_error_message")?;
-            let free_string = library.get::<FreeStringFn>(b"whatsapp_free_string")?;
+            let create_client: Symbol<'_, _> = library
+                .get::<CreateClientFn>(b"whatsapp_create_client")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_create_client"))?;
+            let connect = library
+                .get::<ConnectFn>(b"whatsapp_connect")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_connect"))?;
+            let disconnect = library
+                .get::<DisconnectFn>(b"whatsapp_disconnect")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_disconnect"))?;
+            let send_message = library
+                .get::<SendMessageFn>(b"whatsapp_send_message")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_send_message"))?;
+            let is_connected = library
+                .get::<IsConnectedFn>(b"whatsapp_is_connected")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_is_connected"))?;
+            let destroy_client = library
+                .get::<DestroyClientFn>(b"whatsapp_destroy_client")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_destroy_client"))?;
+            let get_error_message = library
+                .get::<GetErrorMessageFn>(b"whatsapp_get_error_message")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_get_error_message"))?;
+            let free_string = library
+                .get::<FreeStringFn>(b"whatsapp_free_string")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_free_string"))?;
 
             // Load logging functions
-            let set_log_level = library.get::<SetLogLevelFn>(b"whatsapp_set_log_level")?;
-            let get_log_level = library.get::<GetLogLevelFn>(b"whatsapp_get_log_level")?;
-            let set_client_log_level =
-                library.get::<SetClientLogLevelFn>(b"whatsapp_set_client_log_level")?;
-            let get_client_log_level =
-                library.get::<GetClientLogLevelFn>(b"whatsapp_get_client_log_level")?;
+            let set_log_level = library
+                .get::<SetLogLevelFn>(b"whatsapp_set_log_level")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_set_log_level"))?;
+            let get_log_level = library
+                .get::<GetLogLevelFn>(b"whatsapp_get_log_level")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_get_log_level"))?;
+            let set_client_log_level = library
+                .get::<SetClientLogLevelFn>(b"whatsapp_set_client_log_level")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_set_client_log_level"))?;
+            let get_client_log_level = library
+                .get::<GetClientLogLevelFn>(b"whatsapp_get_client_log_level")
+                .map_err(|_| WhatsAppError::symbol_not_found("whatsapp_get_client_log_level"))?;
 
             // Convert symbols to function pointers safely
             // This is safe because we keep the library alive with ManuallyDrop
@@ -174,14 +194,16 @@ impl FfiPort for FfiBindings {
 
     fn send_message(&self, handle: usize, jid: &str, text: &str) -> Result<()> {
         let jid_cstr = CString::new(jid)
-            .map_err(|_| WhatsAppError::InvalidJid("Invalid JID string".to_string()))?;
-        let text_cstr = CString::new(text)
-            .map_err(|_| WhatsAppError::Internal("Invalid text string".to_string()))?;
+            .map_err(|_| WhatsAppError::invalid_jid(jid, "Contains null bytes"))?;
+        let text_cstr = CString::new(text).map_err(|_| {
+            WhatsAppError::Internal("Invalid text string - contains null bytes".to_string())
+        })?;
 
         unsafe {
             let result = (self.send_message)(handle, jid_cstr.as_ptr(), text_cstr.as_ptr());
             if result != 0 {
-                return Err(WhatsAppError::from(result));
+                let error_msg = self.get_error_message(result);
+                return Err(WhatsAppError::send_failed(jid, error_msg));
             }
             Ok(())
         }
@@ -214,8 +236,13 @@ unsafe extern "C" fn event_callback(
     // Add panic boundary to prevent panics from propagating to C
     let result = std::panic::catch_unwind(|| {
         // Validate inputs first
-        if user_data.is_null() || data.is_null() {
-            tracing::warn!("event_callback: Null pointer received");
+        if user_data.is_null() {
+            tracing::warn!("event_callback: Null user_data pointer received");
+            return;
+        }
+
+        if data.is_null() {
+            tracing::warn!("event_callback: Null data pointer received");
             return;
         }
 
@@ -229,10 +256,19 @@ unsafe extern "C" fn event_callback(
         process_event_safely(event_type, data, user_data);
     });
 
-    if result.is_err() {
+    if let Err(panic_info) = result {
         // Log panic but don't propagate to C - this is critical for FFI safety
-        tracing::error!("Panic caught in event_callback - this should never happen");
+        let panic_details = if let Some(s) = panic_info.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = panic_info.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "Unknown panic".to_string()
+        };
+
+        tracing::error!("Panic caught in event_callback: {}", panic_details);
         // In production, you might want to report this to a monitoring system
+        // For now, we just log it and continue
     }
 }
 
@@ -345,19 +381,17 @@ impl FfiBindings {
         if result == 0 {
             Ok(())
         } else {
-            Err(WhatsAppError::Internal(format!(
-                "Failed to set global log level: error code {}",
-                result
-            )))
+            Err(WhatsAppError::ffi_call_failed(
+                result,
+                format!("Failed to set global log level to {:?}", level),
+            ))
         }
     }
 
     /// Get global log level
     pub fn get_global_log_level(&self) -> Result<LogLevel> {
         let result = unsafe { (self.get_log_level)() };
-        LogLevel::from_i32(result).ok_or_else(|| {
-            WhatsAppError::Internal(format!("Invalid log level returned: {}", result))
-        })
+        LogLevel::from_i32(result).ok_or_else(|| WhatsAppError::InvalidLogLevel { level: result })
     }
 
     /// Set client-specific log level
@@ -366,10 +400,13 @@ impl FfiBindings {
         if result == 0 {
             Ok(())
         } else {
-            Err(WhatsAppError::Internal(format!(
-                "Failed to set client log level: error code {}",
-                result
-            )))
+            Err(WhatsAppError::ffi_call_failed(
+                result,
+                format!(
+                    "Failed to set client log level to {:?} for handle {}",
+                    level, handle
+                ),
+            ))
         }
     }
 
@@ -377,14 +414,12 @@ impl FfiBindings {
     pub fn get_client_log_level(&self, handle: usize) -> Result<LogLevel> {
         let result = unsafe { (self.get_client_log_level)(handle) };
         if result < 0 {
-            return Err(WhatsAppError::Internal(format!(
-                "Failed to get client log level: error code {}",
-                result
-            )));
+            return Err(WhatsAppError::ffi_call_failed(
+                result,
+                format!("Failed to get client log level for handle {}", handle),
+            ));
         }
-        LogLevel::from_i32(result).ok_or_else(|| {
-            WhatsAppError::Internal(format!("Invalid log level returned: {}", result))
-        })
+        LogLevel::from_i32(result).ok_or_else(|| WhatsAppError::InvalidLogLevel { level: result })
     }
 }
 
