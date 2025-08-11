@@ -1,0 +1,258 @@
+use std::sync::Arc;
+
+use colored::Colorize;
+use tokio::signal;
+use tokio::sync::mpsc;
+use tracing::{error, info, warn};
+
+use crate::{
+    core::{
+        entities::{ConnectionStatus, WhatsAppEvent},
+        errors::{Result, WhatsAppError},
+        ports::WhatsAppClientPort,
+    },
+    infra::whatsapp_adapter::WhatsAppAdapter,
+};
+
+/// High-level WhatsApp client interface
+pub struct WhatsAppClient {
+    adapter: Arc<dyn WhatsAppClientPort + Send + Sync>,
+    event_stream: Option<mpsc::UnboundedReceiver<WhatsAppEvent>>,
+}
+
+impl WhatsAppClient {
+    /// Create a new WhatsApp client
+    pub fn new(library_path: &str, db_path: &str) -> Result<Self> {
+        let mut adapter = WhatsAppAdapter::new(library_path, db_path)?;
+        let event_stream = Some(adapter.event_receiver());
+
+        Ok(Self {
+            adapter: Arc::new(adapter),
+            event_stream,
+        })
+    }
+
+    /// Connect to WhatsApp
+    pub async fn connect(&self) -> Result<()> {
+        info!("Connecting to WhatsApp...");
+        self.adapter.connect().await?;
+        info!("Connection initiated");
+        Ok(())
+    }
+
+    /// Disconnect from WhatsApp
+    pub async fn disconnect(&self) -> Result<()> {
+        info!("Disconnecting from WhatsApp...");
+        self.adapter.disconnect().await?;
+        info!("Disconnected");
+        Ok(())
+    }
+
+    /// Send a text message
+    pub async fn send_message(&self, phone_number: &str, text: &str) -> Result<()> {
+        // Format phone number as JID (add @s.whatsapp.net if not present)
+        let jid = if phone_number.contains('@') {
+            phone_number.to_string()
+        } else {
+            format!("{}@s.whatsapp.net", phone_number)
+        };
+
+        info!("Sending message to {}: {}", jid, text);
+        self.adapter.send_message(&jid, text).await?;
+        info!("Message sent successfully");
+        Ok(())
+    }
+
+    /// Check if the client is connected
+    pub async fn is_connected(&self) -> Result<bool> {
+        self.adapter.is_connected().await
+    }
+
+    /// Get an async stream of events
+    pub fn event_stream(&mut self) -> Option<mpsc::UnboundedReceiver<WhatsAppEvent>> {
+        self.event_stream.take()
+    }
+
+    /// Run the event loop and handle events with a callback
+    /// Includes built-in Ctrl+C handling for graceful shutdown
+    pub async fn run_event_loop<F>(&mut self, mut event_handler: F) -> Result<()>
+    where
+        F: FnMut(WhatsAppEvent) + Send + 'static,
+    {
+        let mut event_receiver = self
+            .event_stream()
+            .ok_or_else(|| WhatsAppError::ChannelError("Event stream already taken".to_string()))?;
+
+        info!("Starting event loop...");
+        info!("Press Ctrl+C to gracefully shutdown");
+
+        // Set up Ctrl+C handler
+        let ctrl_c = async {
+            signal::ctrl_c()
+                .await
+                .expect("Failed to install Ctrl+C handler");
+        };
+
+        tokio::select! {
+            // Handle Ctrl+C signal
+            _ = ctrl_c => {
+                info!("Received Ctrl+C signal, initiating graceful shutdown...");
+
+                // Display beautiful shutdown message
+                println!();
+                println!("{}", "🛑 Graceful Shutdown Initiated".bright_yellow().bold());
+                println!("{}", "═".repeat(50).bright_blue());
+                println!("{}", "📱 Disconnecting from WhatsApp...".bright_cyan());
+
+                // Attempt graceful disconnect
+                if let Err(e) = self.disconnect().await {
+                    warn!("Error during disconnect: {}", e);
+                    println!("{}", format!("⚠️  Disconnect warning: {}", e).bright_yellow());
+                } else {
+                    println!("{}", "✅ Successfully disconnected from WhatsApp".bright_green());
+                }
+
+                println!("{}", "🔄 Cleaning up resources...".bright_cyan());
+                println!("{}", "✨ Shutdown complete. Thank you for using WhatsApp FFI!".bright_green().bold());
+                println!("{}", "═".repeat(50).bright_blue());
+                println!();
+
+                info!("Graceful shutdown completed");
+                return Ok(());
+            }
+
+            // Handle WhatsApp events
+            result = async {
+                while let Some(event) = event_receiver.recv().await {
+                    match &event {
+                        WhatsAppEvent::QRCode(code) => {
+                            info!("QR Code received: {}", code);
+                        }
+                        WhatsAppEvent::MessageReceived(message) => {
+                            info!("Message received from {}: {}", message.from, message.text);
+                        }
+                        WhatsAppEvent::ConnectionStatusChanged { status, reason } => match status {
+                            ConnectionStatus::Connected => info!("Connected to WhatsApp"),
+                            ConnectionStatus::Disconnected => {
+                                warn!("Disconnected from WhatsApp: {:?}", reason)
+                            }
+                            ConnectionStatus::Connecting => info!("Connecting to WhatsApp..."),
+                            ConnectionStatus::LoggedOut => warn!("Logged out from WhatsApp: {:?}", reason),
+                        },
+                        WhatsAppEvent::Error { code, message } => {
+                            error!("WhatsApp error ({}): {}", code, message);
+                        }
+                    }
+
+                    // Call user-provided event handler
+                    event_handler(event);
+                }
+                Ok::<(), WhatsAppError>(())
+            } => {
+                match result {
+                    Ok(_) => info!("Event loop ended normally"),
+                    Err(e) => error!("Event loop ended with error: {}", e),
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Run the event loop with a simple callback and built-in Ctrl+C handling
+    /// This is a convenience method for basic usage
+    pub async fn run_with_handler<F>(&mut self, event_handler: F) -> Result<()>
+    where
+        F: FnMut(WhatsAppEvent) + Send + 'static,
+    {
+        self.run_event_loop(event_handler).await
+    }
+
+    /// Run the event loop with default event logging and Ctrl+C handling
+    /// This method provides basic event logging without requiring a custom handler
+    pub async fn run_with_default_logging(&mut self) -> Result<()> {
+        self.run_event_loop(|event| {
+            match event {
+                WhatsAppEvent::QRCode(_) => {
+                    // QR code display is handled internally by the logging
+                }
+                WhatsAppEvent::MessageReceived(message) => {
+                    println!(
+                        "{}",
+                        format!("📨 Message from {}: {}", message.from, message.text)
+                            .bright_green()
+                    );
+                }
+                WhatsAppEvent::ConnectionStatusChanged { status, .. } => match status {
+                    ConnectionStatus::Connected => {
+                        println!("{}", "🎉 Connected to WhatsApp!".bright_green().bold());
+                    }
+                    ConnectionStatus::Disconnected => {
+                        println!("{}", "❌ Disconnected from WhatsApp".bright_red());
+                    }
+                    ConnectionStatus::Connecting => {
+                        println!("{}", "🔄 Connecting...".bright_blue());
+                    }
+                    ConnectionStatus::LoggedOut => {
+                        println!("{}", "🚪 Logged out".bright_yellow());
+                    }
+                },
+                WhatsAppEvent::Error { code, message } => {
+                    println!(
+                        "{}",
+                        format!("❌ Error {}: {}", code, message)
+                            .bright_red()
+                            .bold()
+                    );
+                }
+            }
+        })
+        .await
+    }
+}
+
+/// Builder for WhatsApp client configuration
+pub struct WhatsAppClientBuilder {
+    library_path: Option<String>,
+    db_path: Option<String>,
+}
+
+impl WhatsAppClientBuilder {
+    /// Create a new builder
+    pub fn new() -> Self {
+        Self {
+            library_path: None,
+            db_path: None,
+        }
+    }
+
+    /// Set the path to the FFI library
+    pub fn library_path<P: Into<String>>(mut self, path: P) -> Self {
+        self.library_path = Some(path.into());
+        self
+    }
+
+    /// Set the database path
+    pub fn db_path<P: Into<String>>(mut self, path: P) -> Self {
+        self.db_path = Some(path.into());
+        self
+    }
+
+    /// Build the WhatsApp client
+    pub fn build(self) -> Result<WhatsAppClient> {
+        let library_path = self
+            .library_path
+            .ok_or_else(|| WhatsAppError::Internal("Library path not set".to_string()))?;
+        let db_path = self
+            .db_path
+            .ok_or_else(|| WhatsAppError::Internal("Database path not set".to_string()))?;
+
+        WhatsAppClient::new(&library_path, &db_path)
+    }
+}
+
+impl Default for WhatsAppClientBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}

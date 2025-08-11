@@ -1,0 +1,123 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+
+use crate::{
+    core::{
+        entities::WhatsAppEvent,
+        errors::{Result, WhatsAppError},
+        ports::{FfiPort, WhatsAppClientPort},
+    },
+    ffi::bindings::FfiBindings,
+};
+
+/// Adapter that implements WhatsAppClientPort using FFI bindings
+pub struct WhatsAppAdapter {
+    ffi: Arc<FfiBindings>,
+    handle: usize,
+    event_receiver: Option<mpsc::UnboundedReceiver<WhatsAppEvent>>,
+    destroyed: std::sync::atomic::AtomicBool,
+}
+
+impl WhatsAppAdapter {
+    /// Create a new WhatsApp adapter
+    pub fn new(library_path: &str, db_path: &str) -> Result<Self> {
+        let ffi = Arc::new(FfiBindings::load(library_path)?);
+
+        // Create event channel
+        let (event_sender, event_receiver) = mpsc::unbounded_channel();
+        let event_sender = Arc::new(event_sender);
+
+        // Create client with callback
+        let handle = ffi.create_client_with_callback(db_path, event_sender)?;
+
+        Ok(Self {
+            ffi,
+            handle,
+            event_receiver: Some(event_receiver),
+            destroyed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Get the client handle
+    pub fn handle(&self) -> usize {
+        self.handle
+    }
+
+    /// Take the event receiver (can only be called once)
+    pub fn event_receiver(&mut self) -> mpsc::UnboundedReceiver<WhatsAppEvent> {
+        self.event_receiver
+            .take()
+            .expect("Event receiver can only be taken once")
+    }
+
+    /// Safely destroy the client handle
+    pub fn destroy(&self) {
+        if !self
+            .destroyed
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            // Only destroy once
+            let _ = self.ffi.destroy_client(self.handle);
+        }
+    }
+}
+
+#[async_trait]
+impl WhatsAppClientPort for WhatsAppAdapter {
+    async fn connect(&self) -> Result<()> {
+        // Run FFI call in blocking task to avoid blocking async runtime
+        let ffi = Arc::clone(&self.ffi);
+        let handle = self.handle;
+
+        tokio::task::spawn_blocking(move || ffi.connect(handle))
+            .await
+            .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?
+    }
+
+    async fn disconnect(&self) -> Result<()> {
+        let ffi = Arc::clone(&self.ffi);
+        let handle = self.handle;
+
+        let result = tokio::task::spawn_blocking(move || ffi.disconnect(handle))
+            .await
+            .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?;
+
+        // After successful disconnect, destroy the client handle
+        self.destroy();
+
+        result
+    }
+
+    async fn send_message(&self, jid: &str, text: &str) -> Result<()> {
+        let ffi = Arc::clone(&self.ffi);
+        let handle = self.handle;
+        let jid = jid.to_string();
+        let text = text.to_string();
+
+        tokio::task::spawn_blocking(move || ffi.send_message(handle, &jid, &text))
+            .await
+            .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?
+    }
+
+    async fn is_connected(&self) -> Result<bool> {
+        let ffi = Arc::clone(&self.ffi);
+        let handle = self.handle;
+
+        tokio::task::spawn_blocking(move || ffi.is_connected(handle))
+            .await
+            .map_err(|e| WhatsAppError::Internal(format!("Task join error: {}", e)))?
+    }
+
+    fn has_events(&self) -> bool {
+        self.event_receiver.is_some()
+    }
+}
+
+impl Drop for WhatsAppAdapter {
+    fn drop(&mut self) {
+        // Use the safe destroy method
+        self.destroy();
+    }
+}
